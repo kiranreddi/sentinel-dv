@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -35,6 +36,14 @@ from sentinel_dv.schemas.live_sim import LiveSimProgress
 logger = logging.getLogger(__name__)
 
 _STATUS_FILENAMES = ("live_status.json", "sim_status.json", ".live_status.json")
+
+
+class LiveStatusError(ValueError):
+    """A status file was found but cannot be returned safely."""
+
+    def __init__(self, code: str, message: str) -> None:
+        self.code = code
+        super().__init__(message)
 
 
 class LiveSimAdapter:
@@ -53,9 +62,37 @@ class LiveSimAdapter:
         self,
         artifact_roots: list[str | Path],
         max_age_seconds: int = 300,
+        max_bytes: int | None = None,
     ) -> None:
         self._roots = [Path(r) for r in artifact_roots]
         self._max_age_seconds = max_age_seconds
+        self._max_bytes = max_bytes
+
+    def _contained_file(self, path: Path) -> Path | None:
+        """Return a resolved file that stays inside an artifact root."""
+        try:
+            if path.is_symlink():
+                return None
+            resolved = path.resolve(strict=True)
+        except OSError:
+            return None
+        if not resolved.is_file() or resolved.is_symlink():
+            return None
+        for root in self._roots:
+            try:
+                if root.is_symlink():
+                    continue
+                root_resolved = root.resolve(strict=True)
+                resolved.relative_to(root_resolved)
+            except (OSError, ValueError):
+                continue
+            if self._max_bytes is not None and resolved.stat().st_size > self._max_bytes:
+                raise LiveStatusError(
+                    "LIMIT_EXCEEDED",
+                    f"Live status file exceeds max_artifact_bytes ({self._max_bytes})",
+                )
+            return resolved
+        return None
 
     def find_status_file(self, suite: str | None = None) -> Path | None:
         """Locate the most recently modified live status file.
@@ -73,15 +110,20 @@ class LiveSimAdapter:
         candidates: list[tuple[float, Path]] = []
 
         for root in self._roots:
-            if not root.is_dir():
+            if not root.is_dir() or root.is_symlink():
                 continue
-            for filename in _STATUS_FILENAMES:
-                for path in root.rglob(filename):
-                    if suite and suite not in str(path):
+            for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+                dirnames[:] = [name for name in dirnames if not Path(dirpath, name).is_symlink()]
+                for filename in filenames:
+                    if filename not in _STATUS_FILENAMES:
+                        continue
+                    contained = self._contained_file(Path(dirpath) / filename)
+                    if contained is None:
+                        continue
+                    if suite and suite not in str(contained):
                         continue
                     try:
-                        mtime = path.stat().st_mtime
-                        candidates.append((mtime, path))
+                        candidates.append((contained.stat().st_mtime, contained))
                     except OSError:
                         continue
 
@@ -108,6 +150,8 @@ class LiveSimAdapter:
         """
         if status_path is None:
             status_path = self.find_status_file(suite=suite)
+        else:
+            status_path = self._contained_file(status_path)
 
         if status_path is None:
             return None

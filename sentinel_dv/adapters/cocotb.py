@@ -26,6 +26,7 @@ _SIM_VENDOR_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\bvcs\b", re.IGNORECASE), "vcs"),
     (re.compile(r"\bquesta\b|\bvsim\b|\bmodelsim\b", re.IGNORECASE), "questa"),
     (re.compile(r"\bxcelium\b|\bxrun\b|\bcadence\b", re.IGNORECASE), "xcelium"),
+    (re.compile(r"\bverilator\b", re.IGNORECASE), "verilator"),
     (re.compile(r"\briviera\b|\baldec\b", re.IGNORECASE), "riviera"),
 ]
 
@@ -66,10 +67,20 @@ def _strip_seed_from_name(test_name: str) -> str:
     return re.sub(r"[_.](\d{5,})$", "", test_name)
 
 
-def _testcase_properties(testcase: ET.Element) -> dict[str, list[str]]:
-    """Return JUnit testcase properties as name -> values."""
+_SEED_PROPERTY_NAMES = ("random_seed", "seed", "cocotb_random_seed")
+
+
+def _element_properties(element: ET.Element) -> dict[str, list[str]]:
+    """Return JUnit properties on this element as name -> values.
+
+    Cocotb writes ``random_seed`` either as ``testcase/properties/property``
+    or as a direct ``testsuite/property`` child.
+    """
     props: dict[str, list[str]] = {}
-    for prop in testcase.findall("./properties/property"):
+    for prop in (
+        *element.findall("./properties/property"),
+        *element.findall("./property"),
+    ):
         name = (prop.get("name") or "").strip()
         if not name:
             continue
@@ -80,6 +91,38 @@ def _testcase_properties(testcase: ET.Element) -> dict[str, list[str]]:
             continue
         props.setdefault(name, []).append(value.strip())
     return props
+
+
+def _seed_from_properties(props: dict[str, list[str]]) -> int | None:
+    """Read a cocotb random seed from a property map."""
+    for name in _SEED_PROPERTY_NAMES:
+        for value in props.get(name, []):
+            if value.isdigit():
+                return int(value)
+    return None
+
+
+def _seed_from_captured_output(testcase: ET.Element) -> int | None:
+    """Read ``COCOTB_RANDOM_SEED=`` from system-out or system-err."""
+    for tag in ("system-err", "system-out"):
+        node = testcase.find(tag)
+        if node is None or not node.text:
+            continue
+        match = re.search(r"COCOTB_RANDOM_SEED=(\d+)", node.text)
+        if match:
+            return int(match.group(1))
+    return None
+
+
+def _ancestor_seed(testcase: ET.Element, parents: dict[ET.Element, ET.Element]) -> int | None:
+    """Use a suite-level random_seed when the testcase does not carry one."""
+    node: ET.Element | None = parents.get(testcase)
+    while node is not None:
+        seed = _seed_from_properties(_element_properties(node))
+        if seed is not None:
+            return seed
+        node = parents.get(node)
+    return None
 
 
 def _split_artifact_property(values: list[str]) -> list[str]:
@@ -148,18 +191,28 @@ class CocotbParser:
             if suite.get("timestamp"):
                 report_stamps.append(suite.get("timestamp", ""))
 
+        parents = {child: parent for parent in root.iter() for child in list(parent)}
+
         # Parse each testcase
         for testcase in root.findall(".//testcase"):
             name = testcase.get("name", "unknown")
             classname = testcase.get("classname", "")
-            time_sec = float(testcase.get("time", "0"))
-            properties = _testcase_properties(testcase)
+            raw_time = testcase.get("time") or "0"
+            try:
+                time_sec = float(raw_time)
+            except ValueError:
+                time_sec = 0.0
+            properties = _element_properties(testcase)
             seed_str = testcase.get("seed")
             seed_val = int(seed_str) if seed_str and seed_str.isdigit() else None
+            if seed_val is None:
+                seed_val = _seed_from_properties(properties)
+            if seed_val is None:
+                seed_val = _ancestor_seed(testcase, parents)
+            if seed_val is None:
+                seed_val = _seed_from_captured_output(testcase)
             # Inherit simulator from parent testsuite if not on testcase
-            parent_ts = next(
-                (ts for ts in root.findall(".//testsuite") if testcase in list(ts)), None
-            )
+            parent_ts = parents.get(testcase)
             sim_attr = testcase.get("simulator") or (
                 parent_ts.get("simulator") if parent_ts is not None else None
             )
@@ -204,6 +257,8 @@ class CocotbParser:
             failure_elem = testcase.find("failure")
             error_elem = testcase.find("error")
 
+            skipped_elem = testcase.find("skipped")
+
             if failure_elem is not None or error_elem is not None:
                 status = "fail"
                 elem = failure_elem if failure_elem is not None else error_elem
@@ -242,6 +297,8 @@ class CocotbParser:
                     ],
                 }
                 failures.append(failure)
+            elif skipped_elem is not None:
+                status = "skipped"
             else:
                 status = "pass"
 

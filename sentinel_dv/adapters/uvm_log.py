@@ -17,6 +17,33 @@ from sentinel_dv.normalization.redaction import Redactor
 from sentinel_dv.taxonomy_engine import classify_failure
 from sentinel_dv.utils.bounded_text import extract_excerpt, truncate_text
 
+_TOPOLOGY_BUCKETS = {
+    "env": "envs",
+    "agent": "agents",
+    "scoreboard": "scoreboards",
+    "scbd": "scoreboards",
+    "scb": "scoreboards",
+    "sequencer": "sequencers",
+    "sqr": "sequencers",
+    "driver": "drivers",
+    "drv": "drivers",
+    "monitor": "monitors",
+    "mon": "monitors",
+}
+
+
+def _topology_bucket(segment: str) -> str | None:
+    """Classify one UVM hierarchy segment."""
+    leaf = segment.lower()
+    if leaf in _TOPOLOGY_BUCKETS:
+        return _TOPOLOGY_BUCKETS[leaf]
+    for name, bucket in _TOPOLOGY_BUCKETS.items():
+        if leaf.endswith(f"_{name}"):
+            return bucket
+    if leaf.endswith("_if") or leaf.endswith("_intf") or "interface" in leaf:
+        return "interfaces"
+    return None
+
 
 @dataclass
 class UVMMessage:
@@ -77,14 +104,16 @@ class UVMLogParser:
         re.MULTILINE | re.IGNORECASE,
     )
 
-    # VCS native log format: UVM_ERROR file.svh(linenum) @ time: component [tag] msg
-    # This is the most common format in VCS simulation logs
+    # UVM_ERROR file.svh(line) @ time[unit]: component [tag] msg
+    # A missing unit is the simulator precision. KVIPS and the checked-in
+    # benches use 1ns/1ps, so a bare number is picoseconds. Treating it as
+    # femtoseconds made every timestamp 1000x too small.
     VCS_NATIVE_PATTERN = re.compile(
-        r"^(UVM_(?:INFO|WARNING|ERROR|FATAL))\s+"  # severity
-        r"(?:\S+\.sv[h]?\(\d+\)\s+)?"  # optional file(line)
-        r"@\s*(\d+)\s*(?:[a-z]+\s*)?"  # @ time [unit]
-        r":\s*(\S+)\s+"  # : component
-        r"(.+?)$",  # message
+        r"^(UVM_(?:INFO|WARNING|ERROR|FATAL))\s+"
+        r"(?:\S+\.sv[h]?\(\d+\)\s+)?"
+        r"@\s*(\d+(?:\.\d+)?)[ \t]*([a-zA-Z]+)?"
+        r"\s*:\s*(\S+)\s+"
+        r"(.+?)$",
         re.MULTILINE,
     )
 
@@ -99,13 +128,13 @@ class UVMLogParser:
         re.MULTILINE,
     )
 
-    # VCS Jenkins-style: UVM_ERROR <filepath>.svh @ <time_fs>: <component>  <msg>
+    # UVM_ERROR <filepath>.svh @ <time>[unit]: <component> <msg>
     VCS_JENKINS_PATTERN = re.compile(
         r"^(UVM_(?:INFO|WARNING|ERROR|FATAL))\s+"
-        r"(?:\S+\.sv[h]?\s+)?"  # Optional filepath (no colon before @)
-        r"@\s*(\d+)\s*(?::\s*)?"  # @ time :
-        r"(\S+)\s+"  # component path
-        r"(.+?)$",  # message
+        r"(?:\S+\.sv[h]?\s+)?"
+        r"@\s*(\d+(?:\.\d+)?)[ \t]*([a-zA-Z]+)?"
+        r"\s*:\s*(\S+)\s+"
+        r"(.+?)$",
         re.MULTILINE,
     )
 
@@ -132,6 +161,7 @@ class UVMLogParser:
         (re.compile(r"Chronologic VCS simulator|VCS\s+version\s+\S+", re.IGNORECASE), "vcs"),
         (re.compile(r"Questa Sim|ModelSim|vsim\s+\d", re.IGNORECASE), "questa"),
         (re.compile(r"Xcelium|xrun\s+\d|XCELIUM", re.IGNORECASE), "xcelium"),
+        (re.compile(r"\bVerilator\b", re.IGNORECASE), "verilator"),
         (re.compile(r"Riviera-PRO|ALDEC|vsimsa", re.IGNORECASE), "riviera"),
     ]
 
@@ -276,10 +306,10 @@ class UVMLogParser:
             if match:
                 severity = match.group(1).upper()
                 time_str = match.group(2)
-                component = match.group(3) or "unknown"
-                message = match.group(4).strip()
-                # VCS native logs report time in femtoseconds
-                time_ns = self._parse_time(time_str, "fs") if time_str else None
+                time_unit = match.group(3) or "ps"
+                component = match.group(4) or "unknown"
+                message = match.group(5).strip()
+                time_ns = self._parse_time(time_str, time_unit) if time_str else None
                 phase = self._extract_phase(message)
                 yield UVMMessage(
                     severity=severity,
@@ -297,9 +327,10 @@ class UVMLogParser:
             if match:
                 severity = match.group(1).upper()
                 time_str = match.group(2)
-                component = match.group(3) or "unknown"
-                message = match.group(4).strip()
-                time_ns = self._parse_time(time_str, "fs") if time_str else None
+                time_unit = match.group(3) or "ps"
+                component = match.group(4) or "unknown"
+                message = match.group(5).strip()
+                time_ns = self._parse_time(time_str, time_unit) if time_str else None
                 phase = self._extract_phase(message)
                 yield UVMMessage(
                     severity=severity,
@@ -551,7 +582,9 @@ class UVMLogParser:
                             "start_line": msg.line_number,
                             "end_line": msg.line_number,
                         },
-                        "extract": extract_excerpt(msg.message, 500),
+                        "extract": self.redactor.redact(
+                            extract_excerpt(msg.message, max_length=500)
+                        ),
                         "hash": None,
                     }
                 ],
@@ -571,27 +604,45 @@ class UVMLogParser:
         Returns:
             Dict representing TestTopology (test_id added during indexing)
         """
-        # Extract component hierarchy (simplified)
-        components = set()
+        components: set[str] = set()
 
         for match in self.COMPONENT_PATTERN.finditer(content):
-            comp_path = match.group(1)
-            components.add(comp_path)
+            comp_path = match.group(1).rstrip(".,;:)]}>\"'")
+            if comp_path:
+                components.add(comp_path)
 
         if not components:
             return None
 
-        # Build simplified UVM topology dict
-        # test_id will be added during indexing
+        buckets: dict[str, list[str]] = {
+            "envs": [],
+            "agents": [],
+            "scoreboards": [],
+            "sequencers": [],
+            "drivers": [],
+            "monitors": [],
+            "interfaces": [],
+        }
+        for comp_path in sorted(components):
+            parts = [part for part in comp_path.split(".") if part]
+            for index, part in enumerate(parts):
+                bucket = _topology_bucket(part)
+                if bucket is None:
+                    continue
+                name = ".".join(parts[: index + 1])
+                if name not in buckets[bucket]:
+                    buckets[bucket].append(name)
+
+        test_match = re.search(r"Running test\s+(\w+)", content)
         return {
             "uvm": {
-                "test_class": "unknown",
-                "envs": [],
-                "agents": [],
-                "scoreboards": [],
-                "sequencers": [],
-                "drivers": [],
-                "monitors": [],
+                "test_class": test_match.group(1) if test_match else "unknown",
+                "envs": buckets["envs"],
+                "agents": buckets["agents"],
+                "scoreboards": buckets["scoreboards"],
+                "sequencers": buckets["sequencers"],
+                "drivers": buckets["drivers"],
+                "monitors": buckets["monitors"],
             },
-            "interfaces": [],
+            "interfaces": buckets["interfaces"],
         }

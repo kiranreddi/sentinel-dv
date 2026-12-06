@@ -753,15 +753,19 @@ def get_sim_status(
             "Live simulation adapter is not enabled. Set adapters.live_sim=true in config.yaml.",
         )
 
-    from sentinel_dv.adapters.live_sim import LiveSimAdapter
+    from sentinel_dv.adapters.live_sim import LiveSimAdapter, LiveStatusError
 
     adapter = LiveSimAdapter(
         artifact_roots=[Path(root) for root in cfg.artifact_roots],
         max_age_seconds=cfg.adapters.live_sim_max_age_seconds,
+        max_bytes=cfg.security.max_artifact_bytes,
     )
 
     explicit_path = Path(status_path) if status_path else None
-    progress = adapter.read(suite=suite, status_path=explicit_path)
+    try:
+        progress = adapter.read(suite=suite, status_path=explicit_path)
+    except LiveStatusError as exc:
+        raise ToolError(exc.code, str(exc)) from exc
 
     if progress is None:
         loc = status_path or f"artifact roots for suite '{suite}'"

@@ -82,7 +82,7 @@ class TaxonomyEngine:
         normalized_severity = self._normalize_severity(severity, message)
 
         # Apply category rules (ordered, first match wins)
-        category, reason, category_tags = self._categorize(message, framework)
+        category, reason, category_tags = self._categorize(message, framework, component)
 
         # Build tag set
         tags = self._build_tags(
@@ -150,6 +150,7 @@ class TaxonomyEngine:
         self,
         message: str,
         framework: str | None = None,
+        component: str | None = None,
     ) -> tuple[Category, str, list[str]]:
         """
         Apply category rules in order.
@@ -198,6 +199,7 @@ class TaxonomyEngine:
             r"assert\s+property.*fail",
             r"\*\*\s+error:.*vsim-.*assertion",  # Questa
             r"assertion\s+failure",  # VCS
+            r"assertionerror",  # cocotb / pytest
         ]
         if any(re.search(p, msg_lower, re.IGNORECASE) for p in assertion_patterns):
             tags = ["assertion", "sva"]
@@ -242,9 +244,19 @@ class TaxonomyEngine:
             r"data\s+mismatch",
             r"crc\s+mismatch",
             r"sequence\s+item\s+mismatch",
+            r"\bexpected\b.+\bgot\b",
+            r"\bgot\b.+\bexpected\b",
+            r"\bexp\s*=.+\bgot\s*=",
+            r"\bmismatch\b",
+            r"\bbecame\b",
+            r"\bscoreboard\b",
         ]
         if any(re.search(p, msg_lower, re.IGNORECASE) for p in scoreboard_patterns):
             return Category.SCOREBOARD, "RULE_SCOREBOARD", ["scoreboard"]
+        if component and re.search(
+            r"(?:scoreboard|scbd|scb|(?:^|[._])sb)(?:$|[._])", component, re.IGNORECASE
+        ):
+            return Category.SCOREBOARD, "RULE_SCOREBOARD_COMPONENT", ["scoreboard"]
 
         # Rule Group F: Protocol Violations
 

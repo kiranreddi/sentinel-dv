@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import threading
 from collections.abc import Callable
 from functools import wraps
 from pathlib import Path
@@ -29,6 +30,7 @@ mcp = FastMCP("Sentinel DV")
 
 _store: IndexStore | None = None
 _store_token: tuple[int, int, int, int] | None = None
+_store_lock = threading.Lock()
 
 
 def _snapshot_token(path: Path) -> tuple[int, int, int, int] | None:
@@ -43,30 +45,32 @@ def _snapshot_token(path: Path) -> tuple[int, int, int, int] | None:
 def get_store() -> IndexStore:
     """Return a read-only store, reopening it when a new snapshot is published."""
     global _store, _store_token
-    config = get_config()
-    db_path = Path(config.index.path)
-    token = _snapshot_token(db_path)
-    if token is None:
-        raise RuntimeError(f"Index not initialized: {db_path}")
-    if _store is not None and _store._conn is not None and _store_token == token:
-        return _store
-    if _store is not None:
-        _store.close()
-        _store = None
-    store = IndexStore(db_path)
-    store.connect(read_only=True)
-    _store = store
-    _store_token = token
-    return store
+    with _store_lock:
+        config = get_config()
+        db_path = Path(config.index.path)
+        token = _snapshot_token(db_path)
+        if token is None:
+            raise RuntimeError(f"Index not initialized: {db_path}")
+        if _store is not None and _store._conn is not None and _store_token == token:
+            return _store
+        if _store is not None:
+            _store.close()
+            _store = None
+        store = IndexStore(db_path)
+        store.connect(read_only=True)
+        _store = store
+        _store_token = token
+        return store
 
 
 def init_server(config_path: Path | str | None = None) -> None:
     """Load configuration and reset the store connection."""
     global _store, _store_token
-    if _store is not None:
-        _store.close()
-        _store = None
-    _store_token = None
+    with _store_lock:
+        if _store is not None:
+            _store.close()
+            _store = None
+        _store_token = None
     config = resolve_config(config_path)
     set_config(config)
     set_default_redactor(Redactor.from_config(config.redaction))

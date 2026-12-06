@@ -27,8 +27,8 @@ class Redactor:
         (r"glpat-[a-zA-Z0-9\-]{20,}", "<GITLAB_TOKEN>"),
         # OAuth Bearer tokens
         (r"Bearer\s+[A-Za-z0-9\-._~+/]+=*", "Bearer <TOKEN>"),
-        # OpenAI API keys
-        (r"sk-[a-zA-Z0-9]{48}", "<OPENAI_KEY>"),
+        # OpenAI API keys, including hyphenated sk-proj- keys
+        (r"sk-(?:proj-)?[A-Za-z0-9_-]{20,}", "<OPENAI_KEY>"),
         # Generic API keys
         (r"api[_-]?key['\"]?\s*[:=]\s*['\"]?([a-zA-Z0-9\-_]{16,})", "api_key=<REDACTED>"),
         # Private keys
@@ -46,7 +46,10 @@ class Redactor:
     IPV4_PATTERN = r"\b(?:\d{1,3}\.){3}\d{1,3}\b"
 
     # Absolute path pattern (Unix and Windows)
-    UNIX_PATH_PATTERN = r"/(?:home|root|usr|opt|var)/[^\s]*"
+    UNIX_PATH_PATTERN = (
+        r"(?:~/[^\s]*|/(?:home|root|Users|usr|opt|var|tmp|etc|mnt|nfs|data|workspace)"
+        r"(?:/[^\s]*)?(?=\s|$))"
+    )
     WINDOWS_PATH_PATTERN = r"[A-Z]:\\[^\s]*"
 
     def __init__(

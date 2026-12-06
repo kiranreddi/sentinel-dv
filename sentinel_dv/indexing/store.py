@@ -7,6 +7,7 @@ Implements the schema documented in docs/index-store.md.
 
 import contextlib
 import json
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -33,6 +34,51 @@ def _untrack_store(store: Any) -> None:
     peers = _LIVE_STORES.get(_store_key(store.db_path), [])
     if store in peers:
         peers.remove(store)
+
+
+class _BufferedResult:
+    """Rows copied while the connection lock is held."""
+
+    def __init__(self, rows: list[tuple], description: tuple | None) -> None:
+        self._rows = rows
+        self._index = 0
+        self.description = description
+
+    def fetchall(self) -> list[tuple]:
+        rows = self._rows[self._index :]
+        self._index = len(self._rows)
+        return rows
+
+    def fetchone(self) -> tuple | None:
+        if self._index >= len(self._rows):
+            return None
+        row = self._rows[self._index]
+        self._index += 1
+        return row
+
+
+class _LockedConnection:
+    """Serialize use of one DuckDB connection across MCP worker threads."""
+
+    def __init__(self, conn: duckdb.DuckDBPyConnection, lock: threading.RLock) -> None:
+        self._conn = conn
+        self._lock = lock
+        self.description: tuple | None = None
+
+    def execute(self, *args: Any, **kwargs: Any) -> _BufferedResult:
+        with self._lock:
+            result = self._conn.execute(*args, **kwargs)
+            description = tuple(self._conn.description) if self._conn.description else None
+            self.description = description
+            try:
+                rows = result.fetchall()
+            except duckdb.Error:
+                rows = []
+            return _BufferedResult(rows, description)
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
 
 
 def _close_read_only_peers(path: Path, *, keep: Any) -> None:
@@ -95,7 +141,8 @@ class IndexStore:
             db_path: Path to DuckDB database file
         """
         self.db_path = Path(db_path)
-        self._conn: duckdb.DuckDBPyConnection | None = None
+        self._conn: _LockedConnection | None = None
+        self._query_lock = threading.RLock()
 
     def connect(self, *, read_only: bool = False) -> None:
         """Open the database.
@@ -110,14 +157,16 @@ class IndexStore:
             if not self.db_path.is_file():
                 raise RuntimeError(f"Index not initialized: {self.db_path}")
             try:
-                self._conn = duckdb.connect(str(self.db_path), read_only=True)
+                self._conn = _LockedConnection(
+                    duckdb.connect(str(self.db_path), read_only=True), self._query_lock
+                )
             except duckdb.Error as exc:
                 raise RuntimeError(f"Index not initialized: {exc}") from exc
             _track_store(self)
             return
 
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = duckdb.connect(str(self.db_path))
+        self._conn = _LockedConnection(duckdb.connect(str(self.db_path)), self._query_lock)
         _track_store(self)
         self._create_schema()
         self._set_metadata("schema_version", self.SCHEMA_VERSION)
@@ -437,6 +486,17 @@ class IndexStore:
                 self._conn.execute(
                     f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS created_at_ms BIGINT"
                 )
+            with contextlib.suppress(duckdb.Error):
+                rows = self._conn.execute(
+                    f"SELECT rowid, created_at FROM {table} WHERE created_at_ms IS NULL"
+                ).fetchall()
+                for rowid, created_at in rows:
+                    epoch_ms = _iso_to_epoch_ms(created_at) if created_at else None
+                    if epoch_ms is not None:
+                        self._conn.execute(
+                            f"UPDATE {table} SET created_at_ms = ? WHERE rowid = ?",
+                            [epoch_ms, rowid],
+                        )
         with contextlib.suppress(duckdb.Error):
             self._conn.execute(
                 "ALTER TABLE runs ADD COLUMN IF NOT EXISTS chronology_source TEXT "
@@ -447,16 +507,6 @@ class IndexStore:
                 "ALTER TABLE runs ADD COLUMN IF NOT EXISTS chronology_uncertain BOOLEAN "
                 "DEFAULT TRUE"
             )
-            rows = self._conn.execute(
-                f"SELECT rowid, created_at FROM {table} WHERE created_at_ms IS NULL"
-            ).fetchall()
-            for rowid, created_at in rows:
-                epoch_ms = _iso_to_epoch_ms(created_at) if created_at else None
-                if epoch_ms is not None:
-                    self._conn.execute(
-                        f"UPDATE {table} SET created_at_ms = ? WHERE rowid = ?",
-                        [epoch_ms, rowid],
-                    )
 
         with contextlib.suppress(duckdb.Error):
             self._conn.execute("ALTER TABLE tests ALTER seed TYPE BIGINT")
@@ -586,12 +636,13 @@ class IndexStore:
         if not self._conn:
             raise RuntimeError("Not connected to database")
 
-        result = self._conn.execute("SELECT * FROM runs WHERE run_id = ?", [run_id]).fetchone()
+        cursor = self._conn.execute("SELECT * FROM runs WHERE run_id = ?", [run_id])
+        result = cursor.fetchone()
 
         if not result:
             return None
 
-        columns = [desc[0] for desc in self._conn.description]
+        columns = [desc[0] for desc in cursor.description or ()]
         return dict(zip(columns, result, strict=False))
 
     def count_runs(self) -> int:
@@ -1162,7 +1213,7 @@ class IndexStore:
         offset = (page - 1) * page_size
         order_dir = "DESC" if sort_desc else "ASC"
 
-        results = self._conn.execute(
+        cursor = self._conn.execute(
             f"""
             SELECT * FROM tests
             WHERE {where_sql}
@@ -1170,9 +1221,10 @@ class IndexStore:
             LIMIT ? OFFSET ?
         """,
             params + [page_size, offset],
-        ).fetchall()
+        )
+        results = cursor.fetchall()
 
-        columns = [desc[0] for desc in self._conn.description]
+        columns = [desc[0] for desc in cursor.description or ()]
         return [dict(zip(columns, row, strict=False)) for row in results], total
 
     def query_failures(
@@ -1236,7 +1288,7 @@ class IndexStore:
         # Get paginated results
         offset = (page - 1) * page_size
 
-        results = self._conn.execute(
+        cursor = self._conn.execute(
             f"""
             SELECT * FROM failures
             WHERE {where_sql}
@@ -1244,9 +1296,10 @@ class IndexStore:
             LIMIT ? OFFSET ?
         """,
             params + [page_size, offset],
-        ).fetchall()
+        )
+        results = cursor.fetchall()
 
-        columns = [desc[0] for desc in self._conn.description]
+        columns = [desc[0] for desc in cursor.description or ()]
         items = [dict(zip(columns, row, strict=False)) for row in results]
         if include_evidence:
             for item in items:
@@ -1307,7 +1360,7 @@ class IndexStore:
                 selected.append(f"r.{column}")
         select_sql = ",\n                ".join(selected)
         group_sql = ", ".join(selected)
-        results = self._conn.execute(
+        cursor = self._conn.execute(
             f"""
             SELECT
                 {select_sql},
@@ -1322,9 +1375,10 @@ class IndexStore:
             LIMIT ? OFFSET ?
         """,
             params + [page_size, offset],
-        ).fetchall()
+        )
+        results = cursor.fetchall()
 
-        columns = [desc[0] for desc in self._conn.description]
+        columns = [desc[0] for desc in cursor.description or ()]
         rows = [dict(zip(columns, row, strict=False)) for row in results]
         for row in rows:
             row.setdefault("chronology_source", "index_time")
@@ -1336,10 +1390,11 @@ class IndexStore:
         if not self._conn:
             raise RuntimeError("Not connected to database")
 
-        result = self._conn.execute("SELECT * FROM tests WHERE test_id = ?", [test_id]).fetchone()
+        cursor = self._conn.execute("SELECT * FROM tests WHERE test_id = ?", [test_id])
+        result = cursor.fetchone()
         if not result:
             return None
-        columns = [desc[0] for desc in self._conn.description]
+        columns = [desc[0] for desc in cursor.description or ()]
         return dict(zip(columns, result, strict=False))
 
     def get_topology(self, test_id: str) -> dict[str, Any] | None:
@@ -1389,7 +1444,7 @@ class IndexStore:
             framework_clause = "AND framework = ?"
             params.append(framework)
 
-        result = self._conn.execute(
+        cursor = self._conn.execute(
             f"""
             SELECT * FROM tests
             WHERE ({" OR ".join(match_clauses)}) {framework_clause}
@@ -1404,10 +1459,11 @@ class IndexStore:
             LIMIT 1
         """,
             params + [exact_name, suffix_pattern],
-        ).fetchone()
+        )
+        result = cursor.fetchone()
         if not result:
             return None
-        columns = [desc[0] for desc in self._conn.description]
+        columns = [desc[0] for desc in cursor.description or ()]
         return dict(zip(columns, result, strict=False))
 
     def insert_waveform_summary(

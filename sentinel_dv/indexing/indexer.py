@@ -31,6 +31,22 @@ from sentinel_dv.utils.bounded_text import truncate_text
 from sentinel_dv.utils.time import normalize_timestamp
 
 _LOG_DATE = re.compile(r"(?m)^(?:#\s*)?Date:\s+(.+?)\s*$")
+_SVA_STATUS_ALIASES = {
+    "pass": "passing",
+    "passed": "passing",
+    "passing": "passing",
+    "fail": "failing",
+    "failed": "failing",
+    "failing": "failing",
+    "vacuous": "vacuous",
+    "disabled": "disabled",
+    "unknown": "unknown",
+}
+
+
+def _normalize_sva_status(status: object) -> str:
+    """Map simulator status words onto the tool's status vocabulary."""
+    return _SVA_STATUS_ALIASES.get(str(status).strip().lower(), "unknown")
 
 
 class IndexStats(TypedDict):
@@ -179,6 +195,7 @@ class ArtifactIndexer:
             "warnings": [],
         }
 
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(prefix=".sentinel-dv-index-", dir=self.db_path.parent) as staging:
             staged_path = Path(staging) / self.db_path.name
             self._populate_index(
@@ -601,6 +618,13 @@ class ArtifactIndexer:
         for fail in parsed.get("failures", []):
             fail_name = str(fail.get("name") or "unknown")
             failure_assertion_id = name_to_id.get(fail_name)
+            if not failure_assertion_id and fail_name not in {"", "unknown"} and store._conn:
+                existing = store._conn.execute(
+                    "SELECT assertion_id FROM assertions WHERE name = ? LIMIT 1",
+                    [fail_name],
+                ).fetchone()
+                if existing:
+                    failure_assertion_id = existing[0]
             if not failure_assertion_id:
                 failure_assertion_id, assertion_id_full = generate_unknown_assertion_id(
                     test_id_full, fail.get("message", fail_name)
@@ -770,7 +794,7 @@ class ArtifactIndexer:
             if not isinstance(entry, dict):
                 continue
             assertion_name = entry.get("name", "")
-            status = entry.get("status", "unknown")
+            status = _normalize_sva_status(entry.get("status", "unknown"))
             attempts = int(entry.get("attempts", 0))
             failures = int(entry.get("failures", 0))
             is_vacuous = bool(entry.get("vacuous", status == "vacuous"))
@@ -792,7 +816,7 @@ class ArtifactIndexer:
                     run_id=run_id or "",
                     test_id=test_id or "",
                     status="vacuous" if is_vacuous else status,
-                    pass_count=attempts - failures,
+                    pass_count=max(0, attempts - failures),
                     fail_count=failures,
                     vacuous_count=1 if is_vacuous else 0,
                 )
