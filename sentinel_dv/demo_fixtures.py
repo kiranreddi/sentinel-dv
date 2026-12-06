@@ -27,9 +27,18 @@ SIMULATOR_DEMO_DIRS: dict[str, str] = {
     "questa": "questa_counter",
     "cadence": "cadence_counter",
 }
-# Checked-in demo artifacts are dated late May 2026. Window queries anchor here
-# so a 30-day lookback includes that corpus.
-DEMO_AS_OF = "2026-06-15T00:00:00Z"
+
+
+# Checked-in demo artifacts have no report clock. Callers anchor regression
+# windows at the newest indexed run so a 30-day lookback includes that corpus
+# whether the files keep their original dates or a fresh checkout time.
+def corpus_as_of(store: IndexStore, suite: str | None = None) -> str:
+    """Return the latest indexed run time for a regression window."""
+    runs, _ = store.query_runs(suite=suite, page_size=1000)
+    stamps = [run["created_at"] for run in runs if run.get("created_at")]
+    if not stamps:
+        raise AssertionError(f"No indexed run time for suite {suite!r}")
+    return max(stamps)
 
 
 @dataclass(frozen=True)
@@ -44,6 +53,7 @@ class ProjectFixtures:
     assertion_id: str
     regression_suite: str
     history_test_name: str
+    as_of: str
 
     @property
     def cocotb_wave_test_id(self) -> str:
@@ -221,6 +231,7 @@ def discover_fixtures(store: IndexStore, suite: str | None = None) -> ProjectFix
         assertion_id=assertions[0]["assertion_id"],
         regression_suite=pass_run["suite"],
         history_test_name=wave_test["name"],
+        as_of=max(run["created_at"] for run in suite_runs),
     )
 
 
@@ -239,7 +250,7 @@ def tool_call_matrix(fix: ProjectFixtures) -> list[tuple[str, dict[str, Any]]]:
                 "test_name": fix.history_test_name,
                 "suite": fix.regression_suite,
                 "window_days": 30,
-                "as_of": DEMO_AS_OF,
+                "as_of": fix.as_of,
             },
         ),
         ("tests.topology", {"test_id": fix.uvm_topology_test_id}),
@@ -258,7 +269,7 @@ def tool_call_matrix(fix: ProjectFixtures) -> list[tuple[str, dict[str, Any]]]:
             {
                 "suite": fix.regression_suite,
                 "window_days": 30,
-                "as_of": DEMO_AS_OF,
+                "as_of": fix.as_of,
             },
         ),
         ("runs.diff", {"base_run_id": fix.fail_run_id, "compare_run_id": fix.pass_run_id}),
@@ -390,7 +401,7 @@ def verify_core_tools(store: IndexStore, fix: ProjectFixtures) -> None:
         store,
         suite=fix.regression_suite,
         window_days=30,
-        as_of=DEMO_AS_OF,
+        as_of=fix.as_of,
     )
     assert reg["runs"], reg
 

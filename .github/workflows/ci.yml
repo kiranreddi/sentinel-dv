@@ -121,8 +121,7 @@ jobs:
         pip install pip-audit safety
 
     - name: Run pip-audit
-      run: |
-        pip-audit --desc
+        run: pip-audit -r requirements.txt --desc
 
     - name: Run safety check
       run: |

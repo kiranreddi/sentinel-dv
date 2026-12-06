@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from sentinel_dv.demo_fixtures import DEMO_AS_OF
+from sentinel_dv.demo_fixtures import corpus_as_of
 from sentinel_dv.indexing.store import IndexStore
 from tests.integration.multi_project_demo import (
     DEMO_ROOT,
@@ -79,7 +79,7 @@ def test_per_suite_regression_summary(multi_index):
             "cadence_counter",
         ):
             summary = core.get_regression_summary(
-                store, suite=suite, window_days=30, as_of=DEMO_AS_OF
+                store, suite=suite, window_days=30, as_of=corpus_as_of(store, suite)
             )
             assert summary["suite"] == suite
             assert summary["runs"], f"no runs for {suite}"

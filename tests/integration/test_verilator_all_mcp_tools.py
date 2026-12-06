@@ -9,7 +9,7 @@ import pytest
 from fastmcp import Client
 
 from sentinel_dv import server
-from sentinel_dv.demo_fixtures import DEMO_AS_OF
+from sentinel_dv.demo_fixtures import corpus_as_of
 from sentinel_dv.indexing.store import IndexStore
 from sentinel_dv.tools import core
 from tests.integration.verilator_mcp_demo import (
@@ -79,7 +79,7 @@ class TestVerilatorAllMcpToolsCore:
                 test_name=wave_test["name"],
                 suite=suite,
                 window_days=30,
-                as_of=DEMO_AS_OF,
+                as_of=corpus_as_of(store, suite),
             )
             assert history["test_name"] == wave_test["name"]
             assert history["entries_returned"] >= 1
@@ -109,7 +109,9 @@ class TestVerilatorAllMcpToolsCore:
             )
             assert cocotb_fail["pagination"]["total_items"] >= 1
 
-            reg = core.get_regression_summary(store, suite=suite, window_days=30, as_of=DEMO_AS_OF)
+            reg = core.get_regression_summary(
+                store, suite=suite, window_days=30, as_of=corpus_as_of(store, suite)
+            )
             assert reg["suite"] == suite
             assert len(reg["runs"]) >= 3
 
@@ -162,6 +164,7 @@ def test_all_mcp_tools_via_fastmcp(indexed_demo, tmp_path):
                 assertion_id = core.list_assertions(store, protocol="axi4")["assertions"][0][
                     "assertion_id"
                 ]
+                as_of = corpus_as_of(store, suite)
 
             calls: list[tuple[str, dict]] = [
                 ("runs.list", {"suite": suite, "page": 1, "page_size": 50}),
@@ -176,7 +179,7 @@ def test_all_mcp_tools_via_fastmcp(indexed_demo, tmp_path):
                         "test_name": wave_test["name"],
                         "suite": suite,
                         "window_days": 30,
-                        "as_of": DEMO_AS_OF,
+                        "as_of": as_of,
                     },
                 ),
                 ("tests.topology", {"test_id": uvm_test["test_id"]}),
@@ -198,7 +201,7 @@ def test_all_mcp_tools_via_fastmcp(indexed_demo, tmp_path):
                 ("failures.list", {"category": "scoreboard", "include_evidence": True}),
                 (
                     "regressions.summary",
-                    {"suite": suite, "window_days": 30, "as_of": DEMO_AS_OF},
+                    {"suite": suite, "window_days": 30, "as_of": as_of},
                 ),
                 (
                     "runs.diff",

@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from sentinel_dv.demo_fixtures import DEMO_AS_OF, DEMO_ROOT, index_demo_tree  # noqa: E402
+from sentinel_dv.demo_fixtures import DEMO_ROOT, corpus_as_of, index_demo_tree  # noqa: E402
 from sentinel_dv.indexing.store import IndexStore  # noqa: E402
 from sentinel_dv.tools import core  # noqa: E402
 
@@ -94,7 +94,7 @@ def verify_skill_workflows() -> dict[str, Any]:
                 suite="verilator_counter",
                 framework=debug_test["framework"],
                 window_days=30,
-                as_of=DEMO_AS_OF,
+                as_of=corpus_as_of(store, "verilator_counter"),
                 limit=50,
             )
             debug_wave = core.wave_summary(store, debug_test_id, include_signals=True)
