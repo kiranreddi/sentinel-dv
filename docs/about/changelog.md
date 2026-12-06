@@ -23,6 +23,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - Install **`sentinel-dv>=2.3.2`** and re-index existing trees.
+- Require **dnspython >= 2.9.2** so the email-validation dependency is not an older vulnerable release.
+- Minimum Python is **3.11**.
 
 ---
 

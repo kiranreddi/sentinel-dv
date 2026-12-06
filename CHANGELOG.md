@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Install **`sentinel-dv>=2.3.2`**. Re-index existing artifact trees so run times, seeds, and failure links use the corrected chronology.
+- Require **dnspython >= 2.9.2**. FastMCP's email extra otherwise resolves an older release with published DNS parser vulnerabilities.
+- Minimum Python is **3.11**. The patched dnspython release does not support 3.10.
 
 ## [2.3.1] - 2026-07-31
 

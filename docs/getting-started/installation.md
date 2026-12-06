@@ -28,7 +28,7 @@ Sentinel DV v2.3.2 is distributed through PyPI and the MCP Registry as `io.githu
     .venv/bin/pip install -e ".[dev,docs]"
     ```
 
-Python 3.10 or newer is required.
+Python 3.11 or newer is required.
 
 ## Configure
 

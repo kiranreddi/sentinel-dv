@@ -4,7 +4,7 @@ This path installs Sentinel DV, indexes the checked-in demo artifacts, connects 
 
 ## Prerequisites
 
-- Python 3.10 or newer
+- Python 3.11 or newer
 - [`uv`](https://docs.astral.sh/uv/) for the shortest install path
 - An MCP client such as Codex, Claude Code, or GitHub Copilot CLI
 

@@ -24,7 +24,7 @@ Sentinel DV does not execute simulations, modify RTL or testbench files, or stre
 
 ## Quick start
 
-Python 3.10 or newer is required. This example indexes the checked-in demo corpus:
+Python 3.11 or newer is required. This example indexes the checked-in demo corpus:
 
 For a persistent environment, install `sentinel-dv>=2.3.2`. The commands below use `uvx` to run the same release without a persistent install.
 

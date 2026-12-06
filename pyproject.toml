@@ -5,12 +5,11 @@ description = "Security-first MCP server for verification intelligence (SystemVe
 authors = [{name = "Sentinel DV Team"}]
 license = "Apache-2.0"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 keywords = ["MCP", "verification", "UVM", "SystemVerilog", "cocotb", "DV", "EDA"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Topic :: Software Development :: Testing",
@@ -23,6 +22,7 @@ dependencies = [
     "pyyaml>=6.0.0",
     "python-dateutil>=2.8.0",
     "duckdb>=0.9.0",
+    "dnspython>=2.9.2",
 ]
 
 [project.optional-dependencies]
@@ -96,7 +96,7 @@ ignore = ["E501", "B008", "SIM102", "SIM103", "SIM108", "SIM117"]
 "tests/**" = ["F401", "F811"]
 
 [tool.mypy]
-python_version = "3.10"
+python_version = "3.11"
 warn_return_any = true
 warn_unused_configs = true
 disallow_untyped_defs = false

@@ -37,7 +37,7 @@ What actually happened.
 
 **Environment:**
 - OS: [e.g., Linux, macOS, Windows]
-- Python version: [e.g., 3.10.5]
+- Python version: [e.g., 3.11.5]
 - Sentinel DV version: [e.g., 2.3.0]
 - Simulator: [e.g., VCS, Xcelium, Questa]
 
@@ -140,7 +140,7 @@ The GitHub Release workflow runs the same gates (lint, tests, ≥70% coverage, v
 
 ### Prerequisites
 
-- **Python 3.10 or higher**
+- **Python 3.11 or higher**
 - **pip** or **poetry**
 - **Git**
 
@@ -384,7 +384,7 @@ All checks run on [GitHub Actions](https://github.com/kiranreddi/sentinel-dv/act
 | **Documentation** | [`.github/workflows/docs.yml`](.github/workflows/docs.yml) | Push and pull requests to `main` |
 | **Release** | [`.github/workflows/release.yml`](.github/workflows/release.yml) | Pushes of version tags (`v*`) |
 
-The **CI** workflow runs on Python 3.10, 3.11, and 3.12: `ruff`, `black --check`, `mypy` (non-blocking), `pytest` with coverage, and a security scan (`pip-audit`, `safety`). Coverage must stay at or above 70%.
+The **CI** workflow runs on Python 3.11 and 3.12: `ruff`, `black --check`, `mypy` (non-blocking), `pytest` with coverage, and a security scan (`pip-audit`, `safety`). Coverage must stay at or above 70%.
 
 Before opening a pull request, run the same checks locally:
 
