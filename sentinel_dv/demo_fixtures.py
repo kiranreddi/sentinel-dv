@@ -27,7 +27,9 @@ SIMULATOR_DEMO_DIRS: dict[str, str] = {
     "questa": "questa_counter",
     "cadence": "cadence_counter",
 }
-DEMO_AS_OF: str | None = None
+# Checked-in demo artifacts are dated late May 2026. Window queries anchor here
+# so a 30-day lookback includes that corpus.
+DEMO_AS_OF = "2026-06-15T00:00:00Z"
 
 
 @dataclass(frozen=True)

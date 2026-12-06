@@ -34,8 +34,12 @@ def main(argv: list[str] | None = None) -> None:
     )
 
     if not args.index_all:
-        print("Nothing to do. Pass --index-all to scan and index artifacts.", file=sys.stderr)
-        sys.exit(0)
+        print(
+            "Nothing to do. Pass --index-all to scan and index artifacts. "
+            "Example: sentinel-dv-index --config config.yaml --index-all",
+            file=sys.stderr,
+        )
+        sys.exit(2)
 
     stats = indexer.index_all()
     print(

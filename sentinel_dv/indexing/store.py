@@ -13,6 +13,36 @@ from typing import Any
 
 import duckdb
 
+# In-process connections, keyed by resolved database path. A read-write open
+# closes read-only peers so tests and the indexer are not blocked by an MCP
+# session that still has the previous snapshot open.
+_LIVE_STORES: dict[str, list[Any]] = {}
+
+
+def _store_key(path: Path) -> str:
+    return str(path.resolve())
+
+
+def _track_store(store: Any) -> None:
+    peers = _LIVE_STORES.setdefault(_store_key(store.db_path), [])
+    if store not in peers:
+        peers.append(store)
+
+
+def _untrack_store(store: Any) -> None:
+    peers = _LIVE_STORES.get(_store_key(store.db_path), [])
+    if store in peers:
+        peers.remove(store)
+
+
+def _close_read_only_peers(path: Path, *, keep: Any) -> None:
+    for other in list(_LIVE_STORES.get(_store_key(path), [])):
+        if other is keep or other._conn is None:
+            continue
+        if getattr(other, "_read_only", False):
+            other.close()
+
+
 # Fixed ORDER BY fragments (never interpolate user input into SQL).
 _TESTS_ORDER_BY: dict[str, str] = {
     "created_at": "created_at",
@@ -67,14 +97,40 @@ class IndexStore:
         self.db_path = Path(db_path)
         self._conn: duckdb.DuckDBPyConnection | None = None
 
-    def connect(self) -> None:
-        """Open connection to the database and create schema if needed."""
+    def connect(self, *, read_only: bool = False) -> None:
+        """Open the database.
+
+        Writers create the schema. MCP sessions use read-only connections so a
+        published snapshot can be replaced without locking out readers.
+        """
+        self._read_only = read_only
+        if not read_only:
+            _close_read_only_peers(self.db_path, keep=self)
+        if read_only:
+            if not self.db_path.is_file():
+                raise RuntimeError(f"Index not initialized: {self.db_path}")
+            try:
+                self._conn = duckdb.connect(str(self.db_path), read_only=True)
+            except duckdb.Error as exc:
+                raise RuntimeError(f"Index not initialized: {exc}") from exc
+            _track_store(self)
+            return
+
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = duckdb.connect(str(self.db_path))
+        _track_store(self)
         self._create_schema()
         self._set_metadata("schema_version", self.SCHEMA_VERSION)
 
+    def checkpoint(self) -> None:
+        """Flush a writer connection so the file can be published without a WAL."""
+        if not self._conn or getattr(self, "_read_only", False):
+            return
+        self._conn.execute("CHECKPOINT")
+
     def close(self) -> None:
         """Close database connection."""
+        _untrack_store(self)
         if self._conn:
             self._conn.close()
             self._conn = None
@@ -117,7 +173,9 @@ class IndexStore:
                 ci_build_id TEXT,
                 ci_job_url TEXT,
                 artifact_manifest_hash TEXT,
-                index_built_at TEXT NOT NULL
+                index_built_at TEXT NOT NULL,
+                chronology_source TEXT NOT NULL DEFAULT 'index_time',
+                chronology_uncertain BOOLEAN NOT NULL DEFAULT TRUE
             )
         """)
 
@@ -379,6 +437,16 @@ class IndexStore:
                 self._conn.execute(
                     f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS created_at_ms BIGINT"
                 )
+        with contextlib.suppress(duckdb.Error):
+            self._conn.execute(
+                "ALTER TABLE runs ADD COLUMN IF NOT EXISTS chronology_source TEXT "
+                "DEFAULT 'index_time'"
+            )
+        with contextlib.suppress(duckdb.Error):
+            self._conn.execute(
+                "ALTER TABLE runs ADD COLUMN IF NOT EXISTS chronology_uncertain BOOLEAN "
+                "DEFAULT TRUE"
+            )
             rows = self._conn.execute(
                 f"SELECT rowid, created_at FROM {table} WHERE created_at_ms IS NULL"
             ).fetchall()
@@ -442,6 +510,13 @@ class IndexStore:
 
         return result[0] if result else None
 
+    def _table_columns(self, table: str) -> set[str]:
+        """Return column names for a table. Empty when the connection is closed."""
+        if not self._conn:
+            return set()
+        rows = self._conn.execute(f"PRAGMA table_info('{table}')").fetchall()
+        return {str(row[1]) for row in rows}
+
     # ========================================================================
     # Run operations
     # ========================================================================
@@ -457,6 +532,8 @@ class IndexStore:
         ci_build_id: str | None = None,
         ci_job_url: str | None = None,
         artifact_manifest_hash: str | None = None,
+        chronology_source: str = "index_time",
+        chronology_uncertain: bool = True,
     ) -> None:
         """Insert a new run record."""
         if not self._conn:
@@ -470,8 +547,9 @@ class IndexStore:
             INSERT INTO runs (
                 run_id, run_id_full, suite, created_at, created_at_ms, status,
                 ci_system, ci_build_id, ci_job_url,
-                artifact_manifest_hash, index_built_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                artifact_manifest_hash, index_built_at,
+                chronology_source, chronology_uncertain
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (run_id) DO UPDATE SET
                 run_id_full=excluded.run_id_full,
                 suite=excluded.suite,
@@ -482,7 +560,9 @@ class IndexStore:
                 ci_build_id=excluded.ci_build_id,
                 ci_job_url=excluded.ci_job_url,
                 artifact_manifest_hash=excluded.artifact_manifest_hash,
-                index_built_at=excluded.index_built_at
+                index_built_at=excluded.index_built_at,
+                chronology_source=excluded.chronology_source,
+                chronology_uncertain=excluded.chronology_uncertain
         """,
             [
                 run_id,
@@ -496,6 +576,8 @@ class IndexStore:
                 ci_job_url,
                 artifact_manifest_hash,
                 index_built_at,
+                chronology_source,
+                chronology_uncertain,
             ],
         )
 
@@ -1211,22 +1293,31 @@ class IndexStore:
         total = count_result[0] if count_result else 0
 
         offset = (page - 1) * page_size
+        run_columns = self._table_columns("runs")
+        selected = [
+            "r.run_id",
+            "r.suite",
+            "r.status",
+            "r.created_at",
+            "r.ci_system",
+            "r.ci_build_id",
+        ]
+        for column in ("index_built_at", "chronology_source", "chronology_uncertain"):
+            if column in run_columns:
+                selected.append(f"r.{column}")
+        select_sql = ",\n                ".join(selected)
+        group_sql = ", ".join(selected)
         results = self._conn.execute(
             f"""
             SELECT
-                r.run_id,
-                r.suite,
-                r.status,
-                r.created_at,
-                r.ci_system,
-                r.ci_build_id,
+                {select_sql},
                 COUNT(t.test_id) AS total_tests,
                 SUM(CASE WHEN t.status = 'pass' THEN 1 ELSE 0 END) AS passed_tests,
                 SUM(CASE WHEN t.status = 'fail' THEN 1 ELSE 0 END) AS failed_tests
             FROM runs r
             LEFT JOIN tests t ON r.run_id = t.run_id
             WHERE {where_sql}
-            GROUP BY r.run_id, r.suite, r.status, r.created_at, r.ci_system, r.ci_build_id
+            GROUP BY {group_sql}
             ORDER BY {order_column} {order_dir}, r.run_id ASC
             LIMIT ? OFFSET ?
         """,
@@ -1234,7 +1325,11 @@ class IndexStore:
         ).fetchall()
 
         columns = [desc[0] for desc in self._conn.description]
-        return [dict(zip(columns, row, strict=False)) for row in results], total
+        rows = [dict(zip(columns, row, strict=False)) for row in results]
+        for row in rows:
+            row.setdefault("chronology_source", "index_time")
+            row.setdefault("chronology_uncertain", True)
+        return rows, total
 
     def get_test(self, test_id: str) -> dict[str, Any] | None:
         """Get a single test record by ID."""
@@ -1717,33 +1812,73 @@ class IndexStore:
         if not compare:
             raise ValueError(f"Run not found: {compare_run_id}")
 
-        base_tests, _ = self.query_tests(run_id=base_run_id, page_size=10_000)
-        compare_tests, _ = self.query_tests(run_id=compare_run_id, page_size=10_000)
+        base_tests, tests_truncated = self._tests_for_diff(base_run_id)
+        compare_tests, compare_tests_truncated = self._tests_for_diff(compare_run_id)
+        tests_truncated = tests_truncated or compare_tests_truncated
 
-        base_by_name = {t["name"]: t for t in base_tests}
-        compare_by_name = {t["name"]: t for t in compare_tests}
+        def _attempt_key(test: dict[str, Any]) -> tuple[str, int | None, str]:
+            seed = test.get("seed")
+            return (
+                str(test["name"]),
+                int(seed) if seed is not None else None,
+                str(test["test_id"]),
+            )
+
+        base_by_attempt = {_attempt_key(test): test for test in base_tests}
+        compare_by_attempt = {_attempt_key(test): test for test in compare_tests}
+        logical_keys = {
+            (name, seed) for name, seed, _test_id in set(base_by_attempt) | set(compare_by_attempt)
+        }
 
         test_changes: list[dict[str, Any]] = []
-        for name in sorted(set(base_by_name) | set(compare_by_name)):
-            b = base_by_name.get(name)
-            c = compare_by_name.get(name)
-            if b and c and b["status"] != c["status"]:
-                test_changes.append(
-                    {
-                        "kind": "test_status_change",
-                        "name": name,
-                        "base_status": b["status"],
-                        "compare_status": c["status"],
-                    }
-                )
-            elif b and not c:
-                test_changes.append(
-                    {"kind": "test_removed", "name": name, "base_status": b["status"]}
-                )
-            elif c and not b:
-                test_changes.append(
-                    {"kind": "test_added", "name": name, "compare_status": c["status"]}
-                )
+        for name, seed in sorted(
+            logical_keys, key=lambda item: (item[0], item[1] is None, item[1] or 0)
+        ):
+            base_matches = [
+                test
+                for (test_name, test_seed, _test_id), test in base_by_attempt.items()
+                if test_name == name and test_seed == seed
+            ]
+            compare_matches = [
+                test
+                for (test_name, test_seed, _test_id), test in compare_by_attempt.items()
+                if test_name == name and test_seed == seed
+            ]
+            base_matches.sort(key=lambda test: test["test_id"])
+            compare_matches.sort(key=lambda test: test["test_id"])
+            for index in range(max(len(base_matches), len(compare_matches))):
+                base_test = base_matches[index] if index < len(base_matches) else None
+                compare_test = compare_matches[index] if index < len(compare_matches) else None
+                change: dict[str, Any] = {"name": name, "seed": seed}
+                if base_test and compare_test and base_test["status"] != compare_test["status"]:
+                    change.update(
+                        {
+                            "kind": "test_status_change",
+                            "base_status": base_test["status"],
+                            "compare_status": compare_test["status"],
+                            "base_test_id": base_test["test_id"],
+                            "compare_test_id": compare_test["test_id"],
+                        }
+                    )
+                    test_changes.append(change)
+                elif base_test and not compare_test:
+                    change.update(
+                        {
+                            "kind": "test_removed",
+                            "base_status": base_test["status"],
+                            "base_test_id": base_test["test_id"],
+                        }
+                    )
+                    test_changes.append(change)
+                elif compare_test and not base_test:
+                    change.update(
+                        {
+                            "kind": "test_added",
+                            "compare_status": compare_test["status"],
+                            "compare_test_id": compare_test["test_id"],
+                        }
+                    )
+                    test_changes.append(change)
 
         base_sigs = self._failure_signatures_for_run(base_run_id)
         compare_sigs = self._failure_signatures_for_run(compare_run_id)
@@ -1766,19 +1901,22 @@ class IndexStore:
             for sig in sorted(base_sigs.keys() & compare_sigs.keys())
         ]
 
-        def _coverage_by_key(run_id: str) -> dict[tuple[str, str, str], float]:
+        def _coverage_by_key(run_id: str) -> tuple[dict[tuple[str, str, str], float], bool]:
             buckets: dict[tuple[str, str, str], list[float]] = {}
-            for metric in self.query_coverage_metrics(run_id=run_id, limit=100_000):
+            metric_limit = 100_000
+            metrics = self.query_coverage_metrics(run_id=run_id, limit=metric_limit + 1)
+            truncated = len(metrics) > metric_limit
+            for metric in metrics[:metric_limit]:
                 key = (
                     str(metric["kind"]),
                     str(metric["name"]),
                     str(metric["scope"]),
                 )
                 buckets.setdefault(key, []).append(float(metric["covered"]))
-            return {key: sum(values) / len(values) for key, values in buckets.items()}
+            return {key: sum(values) / len(values) for key, values in buckets.items()}, truncated
 
-        base_coverage = _coverage_by_key(base_run_id)
-        compare_coverage = _coverage_by_key(compare_run_id)
+        base_coverage, base_coverage_truncated = _coverage_by_key(base_run_id)
+        compare_coverage, compare_coverage_truncated = _coverage_by_key(compare_run_id)
         coverage_deltas = []
         for kind, name, scope in sorted(set(base_coverage) | set(compare_coverage)):
             key = (kind, name, scope)
@@ -1809,7 +1947,32 @@ class IndexStore:
             "resolved_failures": resolved_failures,
             "persistent_failures": persistent_failures,
             "coverage_deltas": coverage_deltas,
+            "limits": {
+                "tests_truncated": tests_truncated,
+                "coverage_truncated": base_coverage_truncated or compare_coverage_truncated,
+                "coverage_metric_limit": 100_000,
+            },
         }
+
+    def _tests_for_diff(self, run_id: str) -> tuple[list[dict[str, Any]], bool]:
+        """Load every test in a run. The flag is true only if the safety cap is hit."""
+        page_size = 1_000
+        page = 1
+        collected: list[dict[str, Any]] = []
+        total = 0
+        while page <= 1_000:
+            batch, total = self.query_tests(
+                run_id=run_id,
+                page=page,
+                page_size=page_size,
+                sort_by="test_id",
+                sort_desc=False,
+            )
+            collected.extend(batch)
+            if len(collected) >= total or not batch:
+                return collected, False
+            page += 1
+        return collected, len(collected) < total
 
     def _failure_signatures_for_run(self, run_id: str) -> dict[str, int]:
         """Count failures grouped by signature_id for a run."""

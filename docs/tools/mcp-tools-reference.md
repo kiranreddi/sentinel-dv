@@ -221,7 +221,7 @@ Pass rate and top failure signatures for a suite over a time window.
 
 ### runs.diff
 
-Structured diff between two runs (tests, coverage deltas).
+Structured diff between two runs. Test attempts are paired by name and seed. The response includes `limits` when the comparison hits the coverage-metric ceiling.
 
 ```json
 { "base_run_id": "r_old", "compare_run_id": "r_new" }

@@ -1,6 +1,6 @@
 # Installation
 
-Sentinel DV v2.3.1 is distributed through PyPI and the MCP Registry as `io.github.kiranreddi/sentinel-dv`.
+Sentinel DV v2.3.2 is distributed through PyPI and the MCP Registry as `io.github.kiranreddi/sentinel-dv`.
 
 ## Choose an install
 
@@ -9,13 +9,13 @@ Sentinel DV v2.3.1 is distributed through PyPI and the MCP Registry as `io.githu
     `uvx` runs an isolated package without modifying the active Python environment:
 
     ```bash
-    uvx --from sentinel-dv@2.3.1 sentinel-dv-server --config /absolute/path/to/config.yaml
+    uvx --from sentinel-dv@2.3.2 sentinel-dv-server --config /absolute/path/to/config.yaml
     ```
 
 === "PyPI"
 
     ```bash
-    python3 -m pip install "sentinel-dv>=2.3.1"
+    python3 -m pip install "sentinel-dv>=2.3.2"
     sentinel-dv-server --config /absolute/path/to/config.yaml
     ```
 
@@ -108,7 +108,7 @@ These checks index the checked-in demo corpus; they do not require commercial si
 Pin the package version in MCP configuration so every host runs the same server:
 
 ```text
-sentinel-dv@2.3.1
+sentinel-dv@2.3.2
 ```
 
 After changing versions, rebuild the index and re-run the connection check. Review the [changelog](../about/changelog.md) before adopting schema or tool changes.

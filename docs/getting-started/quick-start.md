@@ -8,8 +8,8 @@ This path installs Sentinel DV, indexes the checked-in demo artifacts, connects 
 - [`uv`](https://docs.astral.sh/uv/) for the shortest install path
 - An MCP client such as Codex, Claude Code, or GitHub Copilot CLI
 
-The commands below run v2.3.1 through `uvx`. For a persistent environment, use
-`python3 -m pip install "sentinel-dv>=2.3.1"`.
+The commands below run v2.3.2 through `uvx`. For a persistent environment, use
+`python3 -m pip install "sentinel-dv>=2.3.2"`.
 
 ## 1. Create a demo configuration
 
@@ -26,7 +26,7 @@ cp demo/config.example.yaml demo/config.yaml
 ## 2. Index artifacts
 
 ```bash
-uvx --from sentinel-dv@2.3.1 \
+uvx --from sentinel-dv@2.3.2 \
   sentinel-dv-index --config "$PWD/demo/config.yaml" --index-all
 ```
 
@@ -39,7 +39,7 @@ Indexing is a required, separate step. The MCP server reads the DuckDB index; it
     ```bash
     codex mcp add sentinel-dv \
       --env SENTINEL_DV_CONFIG="$PWD/demo/config.yaml" \
-      -- uvx --from sentinel-dv@2.3.1 sentinel-dv-server
+      -- uvx --from sentinel-dv@2.3.2 sentinel-dv-server
     ```
 
 === "Claude Code"
@@ -48,7 +48,7 @@ Indexing is a required, separate step. The MCP server reads the DuckDB index; it
     claude mcp add \
       --env SENTINEL_DV_CONFIG="$PWD/demo/config.yaml" \
       --transport stdio --scope local sentinel-dv \
-      -- uvx --from sentinel-dv@2.3.1 sentinel-dv-server
+      -- uvx --from sentinel-dv@2.3.2 sentinel-dv-server
     ```
 
 === "GitHub Copilot CLI"
@@ -56,7 +56,7 @@ Indexing is a required, separate step. The MCP server reads the DuckDB index; it
     ```bash
     copilot mcp add sentinel-dv \
       --env SENTINEL_DV_CONFIG="$PWD/demo/config.yaml" \
-      -- uvx --from sentinel-dv@2.3.1 sentinel-dv-server
+      -- uvx --from sentinel-dv@2.3.2 sentinel-dv-server
     ```
 
 Use an absolute path for `SENTINEL_DV_CONFIG`. See [Agent setup](agent-setup.md) for configuration files, project scope, skills, and host-specific verification.

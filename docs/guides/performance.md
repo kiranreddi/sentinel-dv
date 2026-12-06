@@ -23,7 +23,7 @@ Sentinel DV indexes verification artifacts into DuckDB using a single, supported
 ## Practical workflow
 
 1. Start with a small subset of artifacts (few runs / a single directory).
-2. Run: `python -m sentinel_dv.indexing.indexer --config config.yaml --index-all`
+2. Run: `sentinel-dv-index --config config.yaml --index-all`
 3. Validate your queries using list tools (`runs.list`, `tests.list`, `failures.list`, etc.).
 4. Increase scope once you confirm schemas and redaction behave as expected.
 

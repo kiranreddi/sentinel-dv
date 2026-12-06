@@ -7,6 +7,7 @@ import re
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
 from typing import Any, NamedTuple, TypedDict
 
 from sentinel_dv.adapters.assertion_reports import ASSERTION_GLOBS, AssertionReportParser
@@ -27,6 +28,9 @@ from sentinel_dv.ids import (
 from sentinel_dv.indexing.store import IndexStore
 from sentinel_dv.normalization.redaction import Redactor
 from sentinel_dv.utils.bounded_text import truncate_text
+from sentinel_dv.utils.time import normalize_timestamp
+
+_LOG_DATE = re.compile(r"(?m)^(?:#\s*)?Date:\s+(.+?)\s*$")
 
 
 class IndexStats(TypedDict):
@@ -175,10 +179,38 @@ class ArtifactIndexer:
             "warnings": [],
         }
 
-        if self.db_path.exists():
-            self.db_path.unlink()
+        with TemporaryDirectory(prefix=".sentinel-dv-index-", dir=self.db_path.parent) as staging:
+            staged_path = Path(staging) / self.db_path.name
+            self._populate_index(
+                staged_path,
+                stats,
+                artifacts=artifacts,
+                waveform_artifacts=waveform_artifacts,
+                assertion_artifacts=assertion_artifacts,
+                coverage_artifacts=coverage_artifacts,
+                sva_status_artifacts=sva_status_artifacts,
+            )
+            if self.db_path.with_name(f"{self.db_path.name}.wal").exists():
+                raise RuntimeError(
+                    "Cannot replace the index while its DuckDB write-ahead log exists. "
+                    "Close other Sentinel DV processes and recover the current index before retrying."
+                )
+            staged_path.replace(self.db_path)
 
-        with IndexStore(self.db_path) as store:
+        return stats
+
+    def _populate_index(
+        self,
+        db_path: Path,
+        stats: IndexStats,
+        *,
+        artifacts: list[Path],
+        waveform_artifacts: list[Path],
+        assertion_artifacts: list[Path],
+        coverage_artifacts: list[Path],
+        sva_status_artifacts: list[Path],
+    ) -> None:
+        with IndexStore(db_path) as store:
             for path in artifacts:
                 if path.suffix == ".log" and self.adapters.uvm:
                     self._index_uvm_log(store, path, stats)
@@ -206,8 +238,7 @@ class ArtifactIndexer:
                 self._index_sva_status_artifact(store, path, stats)
 
             self._refresh_stats_from_store(store, stats)
-
-        return stats
+            store.checkpoint()
 
     def scan_assertion_artifacts(self) -> list[Path]:
         found: list[Path] = []
@@ -256,7 +287,10 @@ class ArtifactIndexer:
             artifact_manifest=[(rel, self._file_hash(log_path))],
         )
         status = "fail" if result.get("failures") else "pass"
-        created_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        created_at, chronology_source, chronology_uncertain = self._event_time(
+            log_path,
+            self._log_report_timestamp(log_path),
+        )
 
         if self._upsert_run(
             store,
@@ -268,6 +302,8 @@ class ArtifactIndexer:
             ci_system=ctx.ci_system,
             ci_build_id=ctx.ci_build_id,
             ci_job_url=ctx.ci_job_url,
+            chronology_source=chronology_source,
+            chronology_uncertain=chronology_uncertain,
         ):
             store.insert_run(
                 run_id=run_id,
@@ -278,14 +314,18 @@ class ArtifactIndexer:
                 ci_system=ctx.ci_system,
                 ci_build_id=ctx.ci_build_id,
                 ci_job_url=ctx.ci_job_url,
+                chronology_source=chronology_source,
+                chronology_uncertain=chronology_uncertain,
             )
             stats["runs"] += 1
 
         test_name = result["test"]["name"]
+        seed = result["test"].get("seed")
         test_id, test_id_full = generate_test_id(
             run_id_full=run_id_full,
             framework="uvm",
             test_name=test_name,
+            seed=seed,
         )
         store.insert_test(
             test_id=test_id,
@@ -327,7 +367,10 @@ class ArtifactIndexer:
         )
         any_fail = any(t["status"] == "fail" for t in result["tests"])
         status = "fail" if any_fail else "pass"
-        created_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        created_at, chronology_source, chronology_uncertain = self._event_time(
+            xml_path,
+            result.get("report_timestamp"),
+        )
 
         if self._upsert_run(
             store,
@@ -339,6 +382,8 @@ class ArtifactIndexer:
             ci_system=ctx.ci_system,
             ci_build_id=ctx.ci_build_id,
             ci_job_url=ctx.ci_job_url,
+            chronology_source=chronology_source,
+            chronology_uncertain=chronology_uncertain,
         ):
             store.insert_run(
                 run_id=run_id,
@@ -349,22 +394,29 @@ class ArtifactIndexer:
                 ci_system=ctx.ci_system,
                 ci_build_id=ctx.ci_build_id,
                 ci_job_url=ctx.ci_job_url,
+                chronology_source=chronology_source,
+                chronology_uncertain=chronology_uncertain,
             )
             stats["runs"] += 1
 
-        failures_by_test: dict[str | None, list[dict[str, Any]]] = {}
+        failures_by_attempt: dict[tuple[str | None, int | None], list[dict[str, Any]]] = {}
         for failure in result.get("failures", []):
             failure["evidence"] = self._resolve_evidence_paths(
                 failure.get("evidence", []),
                 source_path=xml_path,
             )
-            failures_by_test.setdefault(failure.get("test_name"), []).append(failure)
+            failures_by_attempt.setdefault(
+                (failure.get("test_name"), failure.get("seed")),
+                [],
+            ).append(failure)
 
         for test in result["tests"]:
+            seed = test.get("seed")
             test_id, test_id_full = generate_test_id(
                 run_id_full=run_id_full,
                 framework="cocotb",
                 test_name=test["name"],
+                seed=seed,
             )
             store.insert_test(
                 test_id=test_id,
@@ -375,12 +427,12 @@ class ArtifactIndexer:
                 status=test["status"],
                 created_at=created_at,
                 duration_ms=test.get("duration_ms"),
-                seed=test.get("seed"),
+                seed=seed,
                 sim_vendor=test.get("simulator"),
             )
             stats["tests"] += 1
 
-            for failure in failures_by_test.get(test["name"], []):
+            for failure in failures_by_attempt.get((test["name"], seed), []):
                 self._index_failure(store, failure, test_id, test_id_full, run_id, stats)
 
     def _index_failure(
@@ -628,7 +680,7 @@ class ArtifactIndexer:
                     else [(rel, self._file_hash(path))]
                 ),
             )
-            created_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+            created_at, chronology_source, chronology_uncertain = self._event_time(path, None)
             if self._upsert_run(
                 store,
                 run_id=run_id,
@@ -639,6 +691,8 @@ class ArtifactIndexer:
                 ci_system=artifact_ctx.ci_system,
                 ci_build_id=artifact_ctx.ci_build_id,
                 ci_job_url=artifact_ctx.ci_job_url,
+                chronology_source=chronology_source,
+                chronology_uncertain=chronology_uncertain,
             ):
                 store.insert_run(
                     run_id=run_id,
@@ -649,6 +703,8 @@ class ArtifactIndexer:
                     ci_system=artifact_ctx.ci_system,
                     ci_build_id=artifact_ctx.ci_build_id,
                     ci_job_url=artifact_ctx.ci_job_url,
+                    chronology_source=chronology_source,
+                    chronology_uncertain=chronology_uncertain,
                 )
                 stats["runs"] += 1
 
@@ -852,23 +908,60 @@ class ArtifactIndexer:
         ci_system: str | None,
         ci_build_id: str | None,
         ci_job_url: str | None,
+        chronology_source: str = "index_time",
+        chronology_uncertain: bool = True,
     ) -> bool:
         """Return True for a new run; preserve fail status for existing runs."""
         existing = store.get_run(run_id)
         if not existing:
             return True
         merged_status = "fail" if status == "fail" or existing.get("status") == "fail" else status
+        kept_created_at = str(existing.get("created_at") or created_at)
+        kept_source = str(existing.get("chronology_source") or chronology_source)
+        kept_uncertain = bool(existing.get("chronology_uncertain", chronology_uncertain))
+        if chronology_uncertain and not kept_uncertain:
+            created_at = kept_created_at
+            chronology_source = kept_source
+            chronology_uncertain = False
+        elif chronology_uncertain and kept_uncertain:
+            created_at = min(kept_created_at, created_at)
         store.insert_run(
             run_id=run_id,
             run_id_full=run_id_full,
             suite=suite,
-            created_at=str(existing.get("created_at") or created_at),
+            created_at=created_at,
             status=merged_status,
             ci_system=ci_system or existing.get("ci_system"),
             ci_build_id=ci_build_id or existing.get("ci_build_id"),
             ci_job_url=ci_job_url or existing.get("ci_job_url"),
+            chronology_source=chronology_source,
+            chronology_uncertain=chronology_uncertain,
         )
         return False
+
+    def _event_time(self, path: Path, report_timestamp: str | None) -> tuple[str, str, bool]:
+        """Prefer a report timestamp, then artifact mtime, and mark guesses uncertain."""
+        normalized = normalize_timestamp(report_timestamp)
+        if normalized:
+            return normalized, "report", False
+        try:
+            created_at = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat()
+            created_at = created_at.replace("+00:00", "Z")
+        except OSError:
+            created_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+            return created_at, "index_time", True
+        return created_at, "artifact_mtime", True
+
+    @staticmethod
+    def _log_report_timestamp(path: Path) -> str | None:
+        """Read a simulator Date header from the start of a UVM log."""
+        try:
+            with path.open("rb") as handle:
+                header = handle.read(262144).decode("utf-8", errors="ignore")
+        except OSError:
+            return None
+        match = _LOG_DATE.search(header)
+        return match.group(1).strip() if match else None
 
     def _artifact_context(self, path: Path) -> ArtifactContext:
         """Infer stable suite and CI metadata from common Jenkins artifact paths."""

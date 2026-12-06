@@ -70,8 +70,11 @@ Structured diff between two runs.
     {
       "kind": "test_status_change",
       "name": "axi_burst_test",
+      "seed": 11,
       "base_status": "pass",
-      "compare_status": "fail"
+      "compare_status": "fail",
+      "base_test_id": "t_base",
+      "compare_test_id": "t_compare"
     },
     {
       "kind": "test_removed",
@@ -107,6 +110,11 @@ Structured diff between two runs.
       "compare_covered_pct": 87.5,
       "delta_pct": 12.5
     }
-  ]
+  ],
+  "limits": {
+    "tests_truncated": false,
+    "coverage_truncated": false,
+    "coverage_metric_limit": 100000
+  }
 }
 ```

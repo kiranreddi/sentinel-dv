@@ -19,6 +19,7 @@ from pathlib import Path
 from sentinel_dv.normalization.redaction import Redactor
 from sentinel_dv.taxonomy_engine import classify_failure
 from sentinel_dv.utils.bounded_text import truncate_text
+from sentinel_dv.utils.time import normalize_timestamp
 
 # Patterns to detect simulator from classname or test name
 _SIM_VENDOR_PATTERNS: list[tuple[re.Pattern[str], str]] = [
@@ -92,6 +93,18 @@ def _split_artifact_property(values: list[str]) -> list[str]:
     return paths
 
 
+def _latest_raw_timestamp(values: list[str]) -> str | None:
+    """Keep the latest parseable JUnit timestamp, preserving its original text."""
+    latest: tuple[str, str] | None = None
+    for value in values:
+        normalized = normalize_timestamp(value)
+        if normalized is None:
+            continue
+        if latest is None or normalized > latest[0]:
+            latest = (normalized, value)
+    return latest[1] if latest else None
+
+
 class CocotbParser:
     """
     Parser for JUnit XML test results (cocotb, UVM regression, Verilator).
@@ -128,6 +141,12 @@ class CocotbParser:
 
         tests = []
         failures = []
+        report_stamps: list[str] = []
+        if root.get("timestamp"):
+            report_stamps.append(root.get("timestamp", ""))
+        for suite in root.findall(".//testsuite"):
+            if suite.get("timestamp"):
+                report_stamps.append(suite.get("timestamp", ""))
 
         # Parse each testcase
         for testcase in root.findall(".//testcase"):
@@ -201,6 +220,7 @@ class CocotbParser:
                 # Create failure event dict (IDs added during indexing)
                 failure = {
                     "test_name": base_name,
+                    "seed": seed_val,
                     "severity": taxonomy.severity,
                     "category": taxonomy.category,
                     "summary": self.redactor.redact(truncate_text(message, 200)),
@@ -238,4 +258,8 @@ class CocotbParser:
             }
             tests.append(test)
 
-        return {"tests": tests, "failures": failures}
+        return {
+            "tests": tests,
+            "failures": failures,
+            "report_timestamp": _latest_raw_timestamp(report_stamps),
+        }

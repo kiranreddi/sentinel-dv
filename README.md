@@ -8,7 +8,7 @@
 [![Documentation](https://github.com/kiranreddi/sentinel-dv/actions/workflows/docs.yml/badge.svg?branch=main)](https://github.com/kiranreddi/sentinel-dv/actions/workflows/docs.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-172126.svg)](LICENSE)
 
-Sentinel DV v2.3.1 is a read-only Model Context Protocol server for design verification evidence. It indexes exported SystemVerilog, UVM, cocotb, assertion, coverage, regression, and waveform artifacts into DuckDB and exposes 28 bounded, schema-driven tools to AI agents.
+Sentinel DV v2.3.2 is a read-only Model Context Protocol server for design verification evidence. It indexes exported SystemVerilog, UVM, cocotb, assertion, coverage, regression, and waveform artifacts into DuckDB and exposes 28 bounded, schema-driven tools to AI agents.
 
 [Documentation](https://kiranreddi.github.io/sentinel-dv/) | [Quick start](docs/getting-started/quick-start.md) | [Video walkthrough](docs/getting-started/video-walkthrough.md) | [All tools](docs/tools/mcp-tools-reference.md) | [Agent skills](docs/skills/overview.md)
 
@@ -26,14 +26,14 @@ Sentinel DV does not execute simulations, modify RTL or testbench files, or stre
 
 Python 3.10 or newer is required. This example indexes the checked-in demo corpus:
 
-For a persistent environment, install `sentinel-dv>=2.3.1`. The commands below use `uvx` to run the same release without a persistent install.
+For a persistent environment, install `sentinel-dv>=2.3.2`. The commands below use `uvx` to run the same release without a persistent install.
 
 ```bash
 git clone https://github.com/kiranreddi/sentinel-dv.git
 cd sentinel-dv
 cp demo/config.example.yaml demo/config.yaml
 
-uvx --from sentinel-dv@2.3.1 \
+uvx --from sentinel-dv@2.3.2 \
   sentinel-dv-index --config "$PWD/demo/config.yaml" --index-all
 ```
 
@@ -44,7 +44,7 @@ Connect one agent:
 ```bash
 codex mcp add sentinel-dv \
   --env SENTINEL_DV_CONFIG="$PWD/demo/config.yaml" \
-  -- uvx --from sentinel-dv@2.3.1 sentinel-dv-server
+  -- uvx --from sentinel-dv@2.3.2 sentinel-dv-server
 ```
 
 ### Claude Code
@@ -53,7 +53,7 @@ codex mcp add sentinel-dv \
 claude mcp add \
   --env SENTINEL_DV_CONFIG="$PWD/demo/config.yaml" \
   --transport stdio --scope local sentinel-dv \
-  -- uvx --from sentinel-dv@2.3.1 sentinel-dv-server
+  -- uvx --from sentinel-dv@2.3.2 sentinel-dv-server
 ```
 
 ### GitHub Copilot CLI
@@ -61,7 +61,7 @@ claude mcp add \
 ```bash
 copilot mcp add sentinel-dv \
   --env SENTINEL_DV_CONFIG="$PWD/demo/config.yaml" \
-  -- uvx --from sentinel-dv@2.3.1 sentinel-dv-server
+  -- uvx --from sentinel-dv@2.3.2 sentinel-dv-server
 ```
 
 Use an absolute `SENTINEL_DV_CONFIG` path. Verify the connection in the client's MCP status view, then call `runs.list`.

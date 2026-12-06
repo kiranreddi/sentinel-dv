@@ -1,6 +1,6 @@
 [project]
 name = "sentinel-dv"
-version = "2.3.1"
+version = "2.3.2"
 description = "Security-first MCP server for verification intelligence (SystemVerilog/UVM/cocotb)"
 authors = [{name = "Sentinel DV Team"}]
 license = "Apache-2.0"

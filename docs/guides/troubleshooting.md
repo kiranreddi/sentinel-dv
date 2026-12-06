@@ -11,11 +11,16 @@ Sentinel DV requires a config file. Use either:
 
 ### “Index not ready…”
 
-If a tool fails with `INDEX_NOT_READY`, run indexing first:
+If a tool fails with `INDEX_NOT_READY`, build the index first. The module
+entrypoint without `--index-all` exits without writing a database:
 
 ```bash
-python -m sentinel_dv.indexing.indexer --config config.yaml --index-all
+sentinel-dv-index --config config.yaml --index-all
 ```
+
+After a successful rebuild, the next MCP tool call reopens the published
+snapshot. `chronology_uncertain: true` means the run time came from the file
+modification time or the indexing clock, not from a timestamp in the report.
 
 ## Tool errors (structured)
 

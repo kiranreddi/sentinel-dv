@@ -11,6 +11,21 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [2.3.2] - 2026-12-06
+
+### Fixed
+
+- A failed index rebuild keeps the last good snapshot.
+- Seeded attempts and their failures stay linked, and run order follows report time when the artifact has one.
+- Open sessions read the published snapshot and pick up a rebuild on the next tool call.
+- `runs.diff` compares each seed separately and reports truncated comparisons.
+
+### Changed
+
+- Install **`sentinel-dv>=2.3.2`** and re-index existing trees.
+
+---
+
 ## [2.3.1] - 2026-07-31
 
 ### Added
@@ -188,6 +203,7 @@ Minor release: reliability and coverage-ingestion improvements since v2.1.0, plu
 
 See the repository [CHANGELOG.md](https://github.com/kiranreddi/sentinel-dv/blob/main/CHANGELOG.md) for the full 1.0.0 entry.
 
+[2.3.2]: https://github.com/kiranreddi/sentinel-dv/releases/tag/v2.3.2
 [2.3.1]: https://github.com/kiranreddi/sentinel-dv/releases/tag/v2.3.1
 [2.3.0]: https://github.com/kiranreddi/sentinel-dv/releases/tag/v2.3.0
 [2.2.0]: https://github.com/kiranreddi/sentinel-dv/releases/tag/v2.2.0

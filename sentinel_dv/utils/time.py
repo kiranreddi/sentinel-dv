@@ -31,6 +31,27 @@ def parse_rfc3339(timestamp: str) -> datetime:
         raise ValueError(f"Invalid RFC3339 timestamp: {timestamp}") from e
 
 
+def normalize_timestamp(value: str | None) -> str | None:
+    """Return a UTC RFC3339 string, or None when the value is not a timestamp."""
+    if value is None:
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    try:
+        parsed = parse_rfc3339(text)
+    except ValueError:
+        try:
+            from email.utils import parsedate_to_datetime
+
+            parsed = parsedate_to_datetime(text)
+        except (TypeError, ValueError, IndexError, OverflowError):
+            return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return to_rfc3339(parsed.astimezone(timezone.utc))
+
+
 def to_rfc3339(dt: datetime) -> str:
     """Format datetime as RFC3339 string.
 

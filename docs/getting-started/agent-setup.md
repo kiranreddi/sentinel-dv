@@ -12,7 +12,7 @@ Install or configure both. A skill without the MCP server has no live verificati
 Create `config.yaml`, then build the DuckDB index:
 
 ```bash
-uvx --from sentinel-dv@2.3.1 \
+uvx --from sentinel-dv@2.3.2 \
   sentinel-dv-index --config /absolute/path/to/config.yaml --index-all
 ```
 
@@ -27,7 +27,7 @@ Codex CLI, the IDE extension, and the desktop app share MCP configuration:
 ```bash
 codex mcp add sentinel-dv \
   --env SENTINEL_DV_CONFIG=/absolute/path/to/config.yaml \
-  -- uvx --from sentinel-dv@2.3.1 sentinel-dv-server
+  -- uvx --from sentinel-dv@2.3.2 sentinel-dv-server
 ```
 
 Equivalent `~/.codex/config.toml`:
@@ -35,7 +35,7 @@ Equivalent `~/.codex/config.toml`:
 ```toml
 [mcp_servers.sentinel-dv]
 command = "uvx"
-args = ["--from", "sentinel-dv@2.3.1", "sentinel-dv-server"]
+args = ["--from", "sentinel-dv@2.3.2", "sentinel-dv-server"]
 
 [mcp_servers.sentinel-dv.env]
 SENTINEL_DV_CONFIG = "/absolute/path/to/config.yaml"
@@ -51,7 +51,7 @@ Add a local server:
 claude mcp add \
   --env SENTINEL_DV_CONFIG=/absolute/path/to/config.yaml \
   --transport stdio --scope local sentinel-dv \
-  -- uvx --from sentinel-dv@2.3.1 sentinel-dv-server
+  -- uvx --from sentinel-dv@2.3.2 sentinel-dv-server
 ```
 
 For team-shared project configuration, add `.mcp.json` at the repository root and keep the machine-specific path in an environment variable:
@@ -61,7 +61,7 @@ For team-shared project configuration, add `.mcp.json` at the repository root an
   "mcpServers": {
     "sentinel-dv": {
       "command": "uvx",
-      "args": ["--from", "sentinel-dv@2.3.1", "sentinel-dv-server"],
+      "args": ["--from", "sentinel-dv@2.3.2", "sentinel-dv-server"],
       "env": {
         "SENTINEL_DV_CONFIG": "${SENTINEL_DV_CONFIG}"
       }
@@ -77,7 +77,7 @@ Run `/mcp` or `claude mcp list`. Project MCP servers require workspace approval.
 ```bash
 copilot mcp add sentinel-dv \
   --env SENTINEL_DV_CONFIG=/absolute/path/to/config.yaml \
-  -- uvx --from sentinel-dv@2.3.1 sentinel-dv-server
+  -- uvx --from sentinel-dv@2.3.2 sentinel-dv-server
 ```
 
 Equivalent `~/.copilot/mcp-config.json`:
@@ -88,7 +88,7 @@ Equivalent `~/.copilot/mcp-config.json`:
     "sentinel-dv": {
       "type": "stdio",
       "command": "uvx",
-      "args": ["--from", "sentinel-dv@2.3.1", "sentinel-dv-server"],
+      "args": ["--from", "sentinel-dv@2.3.2", "sentinel-dv-server"],
       "env": {
         "SENTINEL_DV_CONFIG": "/absolute/path/to/config.yaml"
       },
@@ -111,7 +111,7 @@ Use a stdio entry with `uvx`:
       "command": "uvx",
       "args": [
         "--from",
-        "sentinel-dv@2.3.1",
+        "sentinel-dv@2.3.2",
         "sentinel-dv-server",
         "--config",
         "/absolute/path/to/config.yaml"

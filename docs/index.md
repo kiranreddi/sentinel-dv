@@ -26,7 +26,7 @@ Give Codex, Claude, Copilot, and other MCP clients structured access to SystemVe
 
 </div>
 
-<p class="sdv-hero__meta">v2.3.1 · 28 tools · 3 workflow skills · Apache-2.0</p>
+<p class="sdv-hero__meta">v2.3.2 · 28 tools · 3 workflow skills · Apache-2.0</p>
 
 </div>
 

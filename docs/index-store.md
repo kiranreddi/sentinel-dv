@@ -29,13 +29,15 @@ CREATE TABLE runs (
     run_id TEXT PRIMARY KEY,              -- short form, e.g., r_...
     run_id_full TEXT UNIQUE NOT NULL,     -- full sha256 hex
     suite TEXT NOT NULL,
-    created_at TEXT NOT NULL,             -- RFC3339
+    created_at TEXT NOT NULL,             -- RFC3339 event time
     status TEXT NOT NULL,                 -- pass|fail|mixed|unknown
     ci_system TEXT,
     ci_build_id TEXT,
     ci_job_url TEXT,
     artifact_manifest_hash TEXT,
-    index_built_at TEXT NOT NULL
+    index_built_at TEXT NOT NULL,         -- when this snapshot was published
+    chronology_source TEXT NOT NULL,      -- report | artifact_mtime | index_time
+    chronology_uncertain BOOLEAN NOT NULL -- true unless created_at came from a report timestamp
 );
 ```
 
@@ -52,7 +54,7 @@ CREATE INDEX idx_runs_ci_build ON runs(ci_system, ci_build_id);
 
 ```sql
 CREATE TABLE tests (
-    test_id TEXT PRIMARY KEY,             -- t_...
+    test_id TEXT PRIMARY KEY,             -- t_... includes the seed when one is present
     test_id_full TEXT UNIQUE NOT NULL,
     run_id TEXT NOT NULL,                 -- REFERENCES runs(run_id)
     framework TEXT NOT NULL,
@@ -302,8 +304,11 @@ Deterministic diff components:
 2. **Parse adapters** producing normalized records
 3. **Compute IDs and signatures**
 4. **Apply redaction and bounding**
-5. **Write to DuckDB** in a transaction
-6. **Record** `index_built_at` and schema version
+5. **Write a temporary DuckDB snapshot** and checkpoint it
+6. **Replace the published index** only after that snapshot succeeds
+7. **Record** `index_built_at` and schema version
+
+`created_at` is the report timestamp when the artifact has one. Otherwise it is the file modification time, or the indexing clock if the file cannot be read. `chronology_uncertain` is true for those fallbacks. `index_built_at` is not the regression time. A failed parse leaves the previous published file in place. Seeded attempts of the same test stay separate rows, and each failure points at its attempt.
 
 ### Incremental Indexing (optional)
 

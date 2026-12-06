@@ -28,25 +28,45 @@ F = TypeVar("F", bound=Callable[..., dict[str, Any]])
 mcp = FastMCP("Sentinel DV")
 
 _store: IndexStore | None = None
+_store_token: tuple[int, int, int, int] | None = None
+
+
+def _snapshot_token(path: Path) -> tuple[int, int, int, int] | None:
+    """Identify the published index file. A replace changes the inode."""
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
 
 
 def get_store() -> IndexStore:
-    """Return the connected index store."""
-    global _store
-    if _store is None:
-        config = get_config()
-        db_path = Path(config.index.path)
-        _store = IndexStore(db_path)
-        _store.connect()
-    return _store
+    """Return a read-only store, reopening it when a new snapshot is published."""
+    global _store, _store_token
+    config = get_config()
+    db_path = Path(config.index.path)
+    token = _snapshot_token(db_path)
+    if token is None:
+        raise RuntimeError(f"Index not initialized: {db_path}")
+    if _store is not None and _store._conn is not None and _store_token == token:
+        return _store
+    if _store is not None:
+        _store.close()
+        _store = None
+    store = IndexStore(db_path)
+    store.connect(read_only=True)
+    _store = store
+    _store_token = token
+    return store
 
 
 def init_server(config_path: Path | str | None = None) -> None:
     """Load configuration and reset the store connection."""
-    global _store
+    global _store, _store_token
     if _store is not None:
         _store.close()
         _store = None
+    _store_token = None
     config = resolve_config(config_path)
     set_config(config)
     set_default_redactor(Redactor.from_config(config.redaction))

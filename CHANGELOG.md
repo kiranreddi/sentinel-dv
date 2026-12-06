@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.2] - 2026-12-06
+
+### Fixed
+
+- Index rebuilds publish a validated DuckDB snapshot. A malformed report leaves the previous index in place.
+- Seeded attempts stay distinct. A failure links to the exact attempt, so a failing seed is not overwritten by a passing seed of the same test.
+- Run order uses a report timestamp when the artifact has one, otherwise the file modification time. `chronology_uncertain` is true when that time did not come from the report. `index_built_at` remains the snapshot publish time.
+- Open MCP sessions use a read-only connection and reopen it on the next tool call after a new snapshot is published.
+- `runs.diff` pairs attempts by name and seed and reports when a comparison is truncated.
+- `python -m sentinel_dv.indexing.indexer` without `--index-all` exits with an error instead of succeeding without building an index.
+
+### Changed
+
+- Install **`sentinel-dv>=2.3.2`**. Re-index existing artifact trees so run times, seeds, and failure links use the corrected chronology.
+
 ## [2.3.1] - 2026-07-31
 
 ### Added
@@ -256,6 +271,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Waveform summaries were experimental and required external preprocessing (addressed in 1.1.0 for JSON and VCD).
 
+[2.3.2]: https://github.com/kiranreddi/sentinel-dv/releases/tag/v2.3.2
 [2.3.1]: https://github.com/kiranreddi/sentinel-dv/releases/tag/v2.3.1
 [1.1.0]: https://github.com/kiranreddi/sentinel-dv/releases/tag/v1.1.0
 [1.0.1]: https://github.com/kiranreddi/sentinel-dv/releases/tag/v1.0.1
