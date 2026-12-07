@@ -175,17 +175,20 @@ def test_server_handlers_smoke(server_indexed: dict) -> None:
 
 def test_server_tool_wrapper_invalid_argument(server_indexed: dict) -> None:
     result = server.runs_list(suite=None, status=None, ci_system=None, page=1, page_size=5000)
-    assert result["error"]["code"] == "INVALID_ARGUMENT"
+    assert result.is_error is True
+    assert result.structured_content["error"]["code"] == "INVALID_ARGUMENT"
 
 
 def test_server_tool_wrapper_not_found(server_indexed: dict) -> None:
     result = server.runs_get(run_id="r_notindatabase")
-    assert result["error"]["code"] == "NOT_FOUND"
+    assert result.is_error is True
+    assert result.structured_content["error"]["code"] == "NOT_FOUND"
 
 
 def test_server_tool_wrapper_topology_not_indexed(server_indexed: dict) -> None:
     result = server.tests_topology(test_id=server_indexed["pass_id"])
-    assert result["error"]["code"] == "TOPOLOGY_NOT_INDEXED"
+    assert result.is_error is True
+    assert result.structured_content["error"]["code"] == "TOPOLOGY_NOT_INDEXED"
 
 
 def test_server_main_fails_without_config(monkeypatch: pytest.MonkeyPatch) -> None:

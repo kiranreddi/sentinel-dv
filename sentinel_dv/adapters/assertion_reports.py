@@ -41,6 +41,18 @@ _SVA_FAIL_PATTERN = re.compile(
     r"(?P<name>[\w.$]+):\s+failed\s+at\s+(?P<time>\d+)\s*(?P<unit>ns|ps|us|ms)?",
     re.IGNORECASE,
 )
+# KVIPS prints this from $display when a negative test expects the rule to fire.
+# $time is picoseconds under the 1ns/1ps timescale used by those benches.
+_KVIPS_EXPECTED_FAIL = re.compile(
+    r"KVIPS_EXPECTED_FAIL\s+"
+    r"(?P<family>AXI4_SVA|AXI4L_SVA|AXIS_SVA|APB_SVA|AHB_SVA)\s+"
+    r"(?P<rule>[A-Z]\d+)\s+@(?P<time>\d+)\s*:\s*(?P<msg>.*)"
+)
+# $error("AXI4_SVA A12: ...") and Verilator's %Error rendering of the same text.
+_KVIPS_RULE_FAIL = re.compile(
+    r"(?P<family>AXI4_SVA|AXI4L_SVA|AXIS_SVA|APB_SVA|AHB_SVA)\s+"
+    r"(?P<rule>[A-Z]\d+)\s*:\s*(?P<msg>\S.*)"
+)
 
 
 def _time_to_ns(value: int, unit: str | None) -> int:
@@ -112,9 +124,52 @@ class AssertionReportParser:
                     "message": self.redactor.redact(truncate_text(match.group(0), 500)),
                 }
             )
+        seen = {
+            (str(item.get("name") or ""), item.get("time_ns"), str(item.get("message") or ""))
+            for item in failures
+        }
+        for match in _KVIPS_EXPECTED_FAIL.finditer(content):
+            name = f"{match.group('family')} {match.group('rule')}"
+            message = self.redactor.redact(truncate_text(match.group(0).strip(), 500))
+            time_ns = _time_to_ns(int(match.group("time") or 0), "ps")
+            key = (name, time_ns, message)
+            if key in seen:
+                continue
+            seen.add(key)
+            failures.append({"name": name, "time_ns": time_ns, "message": message})
+        for match in _KVIPS_RULE_FAIL.finditer(content):
+            if "KVIPS_EXPECTED_FAIL" in match.group(0):
+                continue
+            name = f"{match.group('family')} {match.group('rule')}"
+            message = self.redactor.redact(truncate_text(match.group(0).strip(), 500))
+            key = (name, None, message)
+            if key in seen or any(item[0] == name and item[1] is not None for item in seen):
+                continue
+            seen.add(key)
+            failures.append({"name": name, "time_ns": None, "message": message})
+        failures = [item for item in failures if str(item.get("name") or "").strip()]
+        assertions = []
+        seen_names: set[str] = set()
+        for item in failures:
+            name = str(item["name"])
+            family = name.split(" ", 1)[0]
+            if not family.endswith("_SVA") or name in seen_names:
+                continue
+            seen_names.add(name)
+            assertions.append(
+                {
+                    "name": name,
+                    "language": "sva",
+                    "scope": family,
+                    "file": "kvips_sva.sv",
+                    "line": 1,
+                    "signals": [],
+                    "tags": detect_protocols(name, family),
+                }
+            )
         return {
             "test_name": test_name,
-            "assertions": [],
+            "assertions": assertions,
             "failures": failures,
             "source_path": log_path.name,
         }
@@ -189,7 +244,7 @@ class AssertionReportParser:
         }
 
     def _normalize_definition(self, entry: dict[str, Any]) -> dict[str, Any]:
-        name = str(entry.get("name", "unnamed_assertion"))
+        name = str(entry.get("name") or "").strip() or "unnamed_assertion"
         scope = normalize_scope(str(entry.get("scope", "top")))
         file = normalize_assertion_file(str(entry.get("file", "unknown.sv")))
         line = int(entry.get("line", 1))

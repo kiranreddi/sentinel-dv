@@ -12,6 +12,7 @@ Extracts:
 - Test metadata (seed, simulator, duration)
 """
 
+import json
 import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -51,6 +52,33 @@ def _detect_sim_vendor(classname: str, name: str, xml_classname: str = "") -> st
     for pat, vendor in _SIM_VENDOR_PATTERNS:
         if pat.search(combined):
             return vendor
+    return None
+
+
+def _vendor_from_results(xml_path: Path) -> str | None:
+    """Read the simulator from a sibling run.json or from the results path.
+
+    ``cocotb_verilator`` does not match ``\\bverilator\\b`` because the underscore
+    is a word character, and results.xml class names usually omit the vendor.
+    """
+    parts = [str(xml_path)]
+    record = xml_path.with_name("run.json")
+    if record.is_file():
+        try:
+            data = json.loads(record.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            data = {}
+        simulator = data.get("simulator") if isinstance(data, dict) else None
+        if isinstance(simulator, dict):
+            parts.append(str(simulator.get("name") or ""))
+        elif isinstance(simulator, str):
+            parts.append(simulator)
+    blob = " ".join(parts)
+    found = _detect_sim_vendor(blob, "")
+    if found:
+        return found
+    if "verilator" in blob.lower():
+        return "verilator"
     return None
 
 
@@ -185,6 +213,7 @@ class CocotbParser:
         tests = []
         failures = []
         report_stamps: list[str] = []
+        context_vendor = _vendor_from_results(xml_path)
         if root.get("timestamp"):
             report_stamps.append(root.get("timestamp", ""))
         for suite in root.findall(".//testsuite"):
@@ -221,6 +250,8 @@ class CocotbParser:
             framework = _detect_framework(classname, name)
             if sim_attr is None:
                 sim_attr = _detect_sim_vendor(classname, name)
+            if sim_attr is None:
+                sim_attr = context_vendor
 
             # Extract seed from test name if not already found
             if seed_val is None:

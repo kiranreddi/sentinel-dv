@@ -301,7 +301,12 @@ class ArtifactIndexer:
         ctx = self._artifact_context(log_path)
         run_id, run_id_full = generate_run_id(
             suite=ctx.suite,
-            artifact_manifest=[(rel, self._file_hash(log_path))],
+            ci_system=ctx.ci_system,
+            ci_build_id=ctx.ci_build_id,
+            ci_job_url=ctx.ci_job_url,
+            artifact_manifest=(
+                None if ctx.ci_system and ctx.ci_build_id else [(rel, self._file_hash(log_path))]
+            ),
         )
         status = "fail" if result.get("failures") else "pass"
         created_at, chronology_source, chronology_uncertain = self._event_time(
@@ -616,7 +621,9 @@ class ArtifactIndexer:
             stats["assertions"] += 1
 
         for fail in parsed.get("failures", []):
-            fail_name = str(fail.get("name") or "unknown")
+            fail_name = str(fail.get("name") or "").strip()
+            if not fail_name:
+                continue
             failure_assertion_id = name_to_id.get(fail_name)
             if not failure_assertion_id and fail_name not in {"", "unknown"} and store._conn:
                 existing = store._conn.execute(
@@ -669,7 +676,6 @@ class ArtifactIndexer:
         ctx = self._resolve_test_context(store, test_name, framework="uvm")
         if not ctx:
             return
-        parsed["assertions"] = []
         self._persist_assertion_bundle(
             store, parsed, *ctx, stats, source_rel=self._relative_path(log_path)
         )
@@ -793,7 +799,9 @@ class ArtifactIndexer:
         for entry in sva_list:
             if not isinstance(entry, dict):
                 continue
-            assertion_name = entry.get("name", "")
+            assertion_name = str(entry.get("name") or entry.get("assertion") or "").strip()
+            if not assertion_name:
+                continue
             status = _normalize_sva_status(entry.get("status", "unknown"))
             attempts = int(entry.get("attempts", 0))
             failures = int(entry.get("failures", 0))

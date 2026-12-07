@@ -1798,7 +1798,7 @@ exactly as MCP clients receive it (`schema_version` + payload or `error`).
     {
       "health_score": 59.1,
       "band": "coverage-gaps",
-      "band_symbol": "\ud83d\udfe0",
+      "band_symbol": "coverage-gaps",
       "component_scores": {
         "pass_rate": 33.3,
         "coverage": 81.2,
@@ -1858,7 +1858,7 @@ exactly as MCP clients receive it (`schema_version` + payload or `error`).
         "Index repeated runs for the same test cohorts before evaluating flakiness.",
         "Index matching test cohorts from at least two simulators before evaluating cross-simulator consistency."
       ],
-      "note": "\ud83d\udfe0 Health score: 59.1/100 (coverage-gaps). Breakdown \u2014 pass_rate: 33%, coverage: 81%, assertions: unavailable, flakiness: unavailable, cross-sim: unavailable.",
+      "note": "Health score: 59.1/100 (coverage-gaps). Breakdown \u2014 pass_rate: 33%, coverage: 81%, assertions: unavailable, flakiness: unavailable, cross-sim: unavailable.",
       "schema_version": "1.0.0"
     }
     ```

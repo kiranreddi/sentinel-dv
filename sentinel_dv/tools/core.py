@@ -604,6 +604,16 @@ def wave_summary(
 # ==============================================================================
 
 
+def _shell_extra_args(extra_args: str | None, default_args: str) -> str:
+    """Quote extra simulator arguments. An empty string contributes no token."""
+    import shlex
+
+    text = default_args if extra_args is None else extra_args
+    if not str(text).strip():
+        return ""
+    return shlex.join(shlex.split(str(text)))
+
+
 def generate_submit_command(
     store: IndexStore,
     suite: str,
@@ -677,7 +687,7 @@ def generate_submit_command(
     artifact_root = str(cfg.artifact_roots[0]) if cfg.artifact_roots else ""
     seed_str = str(seed) if seed is not None else "0"
     filter_str = shlex.quote(test_filter) if test_filter else ""
-    extra_str = shlex.quote(extra_args) if extra_args else shlex.quote(template_obj.default_args)
+    extra_str = _shell_extra_args(extra_args, template_obj.default_args)
 
     cmd = template_obj.template.format(
         suite=shlex.quote(suite),
@@ -981,7 +991,7 @@ def generate_replay_command(
 
     artifact_root = str(cfg.artifact_roots[0]) if cfg.artifact_roots else ""
     seed_str = str(seed) if seed is not None else "0"
-    extra_str = shlex.quote(extra_args) if extra_args else shlex.quote(template_obj.default_args)
+    extra_str = _shell_extra_args(extra_args, template_obj.default_args)
 
     if template_obj.replay_template:
         cmd = template_obj.replay_template.format(
@@ -1203,13 +1213,37 @@ def get_coverage_trend(
             }
         )
 
-    # Summary stats
-    recent = rows[-1]["covered_pct"] if rows else 0.0
-    oldest = rows[0]["covered_pct"] if rows else 0.0
-    total_delta = round(recent - oldest, 2)
-    improving = total_delta > 0
-    direction = "improving" if improving else ("stable" if total_delta == 0 else "regressing")
-    runs_seen = len({r["run_id"] for r in rows})
+    # Summary stats. One indexed run can contain several coverage kinds.
+    # Subtracting the last kind from the first kind is not a trend.
+    kinds_seen = {row["kind"] for row in rows}
+    runs_seen = len({row["run_id"] for row in rows})
+    comparable = runs_seen >= 2 and (kind is not None or len(kinds_seen) == 1)
+    if comparable:
+        recent = rows[-1]["covered_pct"]
+        oldest = rows[0]["covered_pct"]
+        total_delta = round(recent - oldest, 2)
+    else:
+        recent = rows[-1]["covered_pct"] if len(kinds_seen) == 1 else None
+        oldest = recent
+        total_delta = 0.0
+    direction = "improving" if total_delta > 0 else ("stable" if total_delta == 0 else "regressing")
+    if runs_seen < 2:
+        note = (
+            "Coverage stable. One run is indexed, so there is no trend to report. "
+            "Positive delta_pct on a row compares that coverage kind with the previous run."
+        )
+    elif not comparable:
+        direction = "per-kind"
+        note = (
+            "Coverage is reported per kind. Those percentages are not combined "
+            f"into one trend over {runs_seen} run(s)."
+        )
+    else:
+        note = (
+            f"Coverage {direction} with a net change of {total_delta:+.1f}% "
+            f"over {runs_seen} run(s). "
+            "Positive delta_pct = more bins covered than previous run."
+        )
 
     return detail_response(
         {
@@ -1223,11 +1257,7 @@ def get_coverage_trend(
                 "total_delta_pct": total_delta,
                 "direction": direction,
             },
-            "note": (
-                f"Coverage {direction} with a net change of {total_delta:+.1f}% "
-                f"over {runs_seen} run(s). "
-                "Positive delta_pct = more bins covered than previous run."
-            ),
+            "note": note,
         }
     )
 
@@ -1346,10 +1376,10 @@ def get_regression_health(
     cross-simulator consistency into a single readiness metric.
 
     Score bands:
-      90–100  ✅ Sign-off ready
-      75–89   🟡 Minor issues — review gaps before proceeding
-      50–74   🟠 Significant gaps — coverage closure needed
-      0–49    🔴 Not ready — critical failures or very low coverage
+      90–100  sign-off-ready
+      75–89   minor-issues
+      50–74   coverage-gaps
+      0–49    not-ready
 
     Args:
         store: Index store.
@@ -1429,16 +1459,12 @@ def get_regression_health(
 
     if health_score >= 90:
         band = "sign-off-ready"
-        band_symbol = "✅"
     elif health_score >= 75:
         band = "minor-issues"
-        band_symbol = "🟡"
     elif health_score >= 50:
         band = "coverage-gaps"
-        band_symbol = "🟠"
     else:
         band = "not-ready"
-        band_symbol = "🔴"
 
     recommendations: list[str] = []
     if pass_rate_score < 95:
@@ -1505,7 +1531,7 @@ def get_regression_health(
         {
             "health_score": health_score,
             "band": band,
-            "band_symbol": band_symbol,
+            "band_symbol": band,
             "component_scores": scores,
             "weights": weights,
             "effective_weights": effective_weights,
@@ -1519,7 +1545,7 @@ def get_regression_health(
             "raw_data": data,
             "recommendations": recommendations,
             "note": (
-                f"{band_symbol} Health score: {health_score}/100 ({band}). "
+                f"Health score: {health_score}/100 ({band}). "
                 f"Breakdown — pass_rate: {pass_rate_score:.0f}%, "
                 f"coverage: {f'{coverage_score:.0f}%' if coverage_score is not None else 'unavailable'}, "
                 f"assertions: {assertion_text}, "

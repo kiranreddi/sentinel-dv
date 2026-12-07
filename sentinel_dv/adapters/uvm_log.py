@@ -141,13 +141,18 @@ class UVMLogParser:
     # Phase detection
     PHASE_PATTERN = re.compile(r'(?:UVM_INFO.*)?(?:phase|Phase)\s+["\']?(\w+)["\']?', re.IGNORECASE)
 
-    # Test name extraction — ranked from most specific to least
+    # Test name extraction — ranked from most specific to least.
+    # Group 4 is a loose banner match. Cocotb prints "** TEST STATUS" before
+    # "Running test", and a leftmost search would name the test STATUS.
     TEST_NAME_PATTERN = re.compile(
         r'(?:Running test|RNTST]\s+Running test)\s+["\']?(\w+)["\']?'
         r"|(?:\+test_name=)(\w+)"
         r"|(?:\+UVM_TESTNAME=)(\w+)"
         r'|(?:TEST|test_name|Starting test)[\s:]+["\']?(\w+)["\']?',
         re.IGNORECASE,
+    )
+    _TEST_NAME_STOPWORDS = frozenset(
+        {"STATUS", "PASSED", "FAILED", "PASS", "FAIL", "RESULT", "NAME", "TEST"}
     )
 
     # Seed extraction patterns
@@ -450,11 +455,16 @@ class UVMLogParser:
 
     def _extract_test_name(self, content: str) -> str | None:
         """Extract test name from log content, preferring the most specific patterns."""
-        match = self.TEST_NAME_PATTERN.search(content)
-        if match:
-            # Return first non-None group (patterns are ordered most-to-least specific)
-            return next((g for g in match.groups() if g is not None), None)
-        return None
+        ranked: list[tuple[int, str]] = []
+        for match in self.TEST_NAME_PATTERN.finditer(content):
+            for index, group in enumerate(match.groups()):
+                if group and group.upper() not in self._TEST_NAME_STOPWORDS:
+                    ranked.append((index, group))
+                    break
+        if not ranked:
+            return None
+        ranked.sort(key=lambda item: item[0])
+        return ranked[0][1]
 
     def _determine_test_status(self, content: str, messages: list[UVMMessage]) -> str:
         """
@@ -531,6 +541,13 @@ class UVMLogParser:
         m = re.search(r"Total\s+simulation\s+time[:\s]+([\d.]+)\s+ns", content, re.IGNORECASE)
         if m:
             return int(float(m.group(1)) / 1_000_000)
+        # Verilator: "$finish at 9us; walltime 0.030 s" and "cpu 0.030 s"
+        m = re.search(r"walltime\s+([\d.]+)\s*s\b", content, re.IGNORECASE)
+        if m:
+            return int(round(float(m.group(1)) * 1000))
+        m = re.search(r"\bcpu\s+([\d.]+)\s*s\b", content, re.IGNORECASE)
+        if m:
+            return int(round(float(m.group(1)) * 1000))
         return None
 
     def _extract_failures(self, messages: list[UVMMessage], log_path: Path) -> list[dict]:

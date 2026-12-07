@@ -129,6 +129,15 @@ def test_generate_submit_command_shell_quoting(
     assert "--foo=bar" in result["command"]
 
 
+def test_empty_extra_args_are_omitted(tmp_path: Path, submit_config: SentinelDVConfig) -> None:
+    """An empty extra_args value is omitted instead of quoted as ''."""
+    with IndexStore(tmp_path / "test.db") as store:
+        result = core.generate_submit_command(store, suite="axi4", extra_args="")
+
+    assert "''" not in result["command"]
+    assert result["command"].rstrip().endswith("EXTRA=")
+
+
 # ==============================================================================
 # Feature 2: Live Simulation Status
 # ==============================================================================

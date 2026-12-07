@@ -7,10 +7,14 @@ from pathlib import Path
 
 import pytest
 
-from sentinel_dv import registry
+from sentinel_dv import __version__, registry
 from sentinel_dv.config import SentinelDVConfig
 from sentinel_dv.server import init_server, mcp
 from sentinel_dv.tools.mcp_metadata import OUTPUT_SCHEMAS
+
+
+def test_server_reports_package_version() -> None:
+    assert mcp._mcp_server.version == __version__
 
 
 def test_server_registers_all_documented_tools(tmp_path: Path):

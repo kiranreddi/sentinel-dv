@@ -15,8 +15,10 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from fastmcp import FastMCP
+from fastmcp.tools.base import ToolResult
 from pydantic import Field
 
+from sentinel_dv import __version__
 from sentinel_dv.config import get_config, resolve_config, set_config
 from sentinel_dv.indexing.store import IndexStore
 from sentinel_dv.normalization.redaction import Redactor, set_default_redactor
@@ -26,7 +28,7 @@ from sentinel_dv.tools.mcp_metadata import OUTPUT_SCHEMAS, READ_ONLY_ANNOTATIONS
 
 F = TypeVar("F", bound=Callable[..., dict[str, Any]])
 
-mcp = FastMCP("Sentinel DV")
+mcp = FastMCP("Sentinel DV", version=__version__)
 
 _store: IndexStore | None = None
 _store_token: tuple[int, int, int, int] | None = None
@@ -76,22 +78,27 @@ def init_server(config_path: Path | str | None = None) -> None:
     set_default_redactor(Redactor.from_config(config.redaction))
 
 
+def _error_result(exc: ToolError) -> ToolResult:
+    """Return a structured error that MCP clients see as isError."""
+    return ToolResult(structured_content=exc.to_dict(), is_error=True)
+
+
 def _tool_wrapper(fn: F) -> F:
     """Map ToolError and validation failures to structured MCP responses."""
 
     @wraps(fn)
-    def inner(*args: Any, **kwargs: Any) -> dict[str, Any]:
+    def inner(*args: Any, **kwargs: Any) -> dict[str, Any] | ToolResult:
         try:
             return fn(*args, **kwargs)
         except ToolError as exc:
-            return exc.to_dict()
+            return _error_result(exc)
         except ValueError as exc:
-            return ToolError("INVALID_ARGUMENT", str(exc)).to_dict()
+            return _error_result(ToolError("INVALID_ARGUMENT", str(exc)))
         except RuntimeError as exc:
             msg = str(exc)
             if "not initialized" in msg.lower() or "configuration" in msg.lower():
-                return ToolError("INDEX_NOT_READY", msg).to_dict()
-            return ToolError("INTERNAL", msg).to_dict()
+                return _error_result(ToolError("INDEX_NOT_READY", msg))
+            return _error_result(ToolError("INTERNAL", msg))
 
     return inner  # type: ignore[return-value]
 

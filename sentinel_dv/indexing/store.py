@@ -1887,6 +1887,8 @@ class IndexStore:
         }
 
         test_changes: list[dict[str, Any]] = []
+        pending_removed: list[dict[str, Any]] = []
+        pending_added: list[dict[str, Any]] = []
         for name, seed in sorted(
             logical_keys, key=lambda item: (item[0], item[1] is None, item[1] or 0)
         ):
@@ -1918,23 +1920,68 @@ class IndexStore:
                     )
                     test_changes.append(change)
                 elif base_test and not compare_test:
-                    change.update(
-                        {
-                            "kind": "test_removed",
-                            "base_status": base_test["status"],
-                            "base_test_id": base_test["test_id"],
-                        }
-                    )
-                    test_changes.append(change)
+                    pending_removed.append(base_test)
                 elif compare_test and not base_test:
-                    change.update(
-                        {
-                            "kind": "test_added",
-                            "compare_status": compare_test["status"],
-                            "compare_test_id": compare_test["test_id"],
-                        }
-                    )
-                    test_changes.append(change)
+                    pending_added.append(compare_test)
+
+        leftovers_base: dict[str, list[dict[str, Any]]] = {}
+        leftovers_compare: dict[str, list[dict[str, Any]]] = {}
+        for test in pending_removed:
+            leftovers_base.setdefault(str(test["name"]), []).append(test)
+        for test in pending_added:
+            leftovers_compare.setdefault(str(test["name"]), []).append(test)
+
+        def _seed_order(test: dict[str, Any]) -> tuple[bool, int, str]:
+            leftover_seed = test.get("seed")
+            return (
+                leftover_seed is None,
+                int(leftover_seed) if leftover_seed is not None else 0,
+                str(test["test_id"]),
+            )
+
+        for leftover_name in sorted(set(leftovers_base) | set(leftovers_compare)):
+            base_left = sorted(leftovers_base.get(leftover_name, []), key=_seed_order)
+            compare_left = sorted(leftovers_compare.get(leftover_name, []), key=_seed_order)
+            pair_count = min(len(base_left), len(compare_left))
+            for index in range(pair_count):
+                base_test = base_left[index]
+                compare_test = compare_left[index]
+                if base_test["status"] == compare_test["status"]:
+                    continue
+                test_changes.append(
+                    {
+                        "kind": "test_status_change",
+                        "name": leftover_name,
+                        "seed": None,
+                        "base_seed": base_test.get("seed"),
+                        "compare_seed": compare_test.get("seed"),
+                        "match": "name",
+                        "base_status": base_test["status"],
+                        "compare_status": compare_test["status"],
+                        "base_test_id": base_test["test_id"],
+                        "compare_test_id": compare_test["test_id"],
+                    }
+                )
+            for base_test in base_left[pair_count:]:
+                test_changes.append(
+                    {
+                        "kind": "test_removed",
+                        "name": leftover_name,
+                        "seed": base_test.get("seed"),
+                        "base_status": base_test["status"],
+                        "base_test_id": base_test["test_id"],
+                    }
+                )
+            for compare_test in compare_left[pair_count:]:
+                test_changes.append(
+                    {
+                        "kind": "test_added",
+                        "name": leftover_name,
+                        "seed": compare_test.get("seed"),
+                        "compare_status": compare_test["status"],
+                        "compare_test_id": compare_test["test_id"],
+                    }
+                )
 
         base_sigs = self._failure_signatures_for_run(base_run_id)
         compare_sigs = self._failure_signatures_for_run(compare_run_id)
