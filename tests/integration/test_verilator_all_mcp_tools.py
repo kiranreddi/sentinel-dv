@@ -9,7 +9,7 @@ import pytest
 from fastmcp import Client
 
 from sentinel_dv import server
-from sentinel_dv.demo_fixtures import corpus_as_of
+from sentinel_dv.demo_fixtures import call_mcp_tool, corpus_as_of
 from sentinel_dv.indexing.store import IndexStore
 from sentinel_dv.tools import core
 from tests.integration.verilator_mcp_demo import (
@@ -227,7 +227,7 @@ def test_all_mcp_tools_via_fastmcp(indexed_demo, tmp_path):
             assert len(calls) == len(expected_tool_names())
 
             for tool_name, arguments in calls:
-                result = await client.call_tool(tool_name, arguments)
+                result = await call_mcp_tool(client, tool_name, arguments)
                 payload = mcp_payload(result)
                 assert_tool_ok(payload, tool_name)
 

@@ -13,6 +13,7 @@ from fastmcp import Client
 from sentinel_dv import server
 from sentinel_dv.demo_fixtures import (
     build_demo_config,
+    call_mcp_tool,
     discover_fixtures,
     index_demo,
     mcp_payload,
@@ -40,7 +41,7 @@ async def verify_simulator(simulator: str, tmp_path: Path) -> int:
     failures = 0
     async with Client(server.mcp) as client:
         for tool_name, args in tool_call_matrix(fix):
-            result = await client.call_tool(tool_name, args)
+            result = await call_mcp_tool(client, tool_name, args)
             payload = mcp_payload(result)
             if payload.get("error"):
                 failures += 1

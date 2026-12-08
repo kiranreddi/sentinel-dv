@@ -343,6 +343,16 @@ def mcp_payload(result: Any) -> dict[str, Any]:
     raise AssertionError("MCP tool result has no structured payload")
 
 
+async def call_mcp_tool(client: Any, tool_name: str, arguments: dict[str, Any]) -> Any:
+    """Call a tool and keep structured errors on the result.
+
+    Tool failures are MCP ``isError`` results. The FastMCP client raises on
+    those by default, which drops the payload demo checks still accept for
+    feature-gated tools.
+    """
+    return await client.call_tool(tool_name, arguments, raise_on_error=False)
+
+
 def assert_tool_ok(payload: dict[str, Any], tool_name: str) -> None:
     """Assert a tool payload succeeded and includes a schema version.
 
@@ -419,7 +429,7 @@ async def verify_mcp_tools(config_path: Path, fix: ProjectFixtures) -> None:
         assert len(matrix) == len(TOOL_NAMES)
 
         for tool_name, arguments in matrix:
-            result = await client.call_tool(tool_name, arguments)
+            result = await call_mcp_tool(client, tool_name, arguments)
             assert_tool_ok(mcp_payload(result), tool_name)
 
 

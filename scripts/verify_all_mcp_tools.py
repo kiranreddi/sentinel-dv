@@ -25,6 +25,7 @@ from sentinel_dv.demo_fixtures import (  # noqa: E402  # noqa: E402
     DEMO_ROOT,
     build_demo_config,
     build_multi_config,
+    call_mcp_tool,
     discover_fixtures,
     expected_tool_names,
     index_demo,
@@ -56,7 +57,7 @@ async def _run_single_project_mcp(config_path: Path, db_path: Path, suite: str) 
 
     async with Client(server.mcp) as client:
         for tool_name, arguments in calls:
-            result = await client.call_tool(tool_name, arguments)
+            result = await call_mcp_tool(client, tool_name, arguments)
             payload = mcp_payload(result)
             if _tool_failure(payload, tool_name):
                 _print_fail(f"{tool_name}: {payload['error']}")
@@ -89,7 +90,7 @@ async def _run_multi_project_mcp(config_path: Path, db_path: Path) -> int:
 
     async with Client(server.mcp) as client:
         for tool_name, arguments in tool_call_matrix(fix):
-            result = await client.call_tool(tool_name, arguments)
+            result = await call_mcp_tool(client, tool_name, arguments)
             payload = mcp_payload(result)
             if _tool_failure(payload, tool_name):
                 _print_fail(f"{tool_name}: {payload['error']}")
