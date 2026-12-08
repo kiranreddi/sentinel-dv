@@ -2762,13 +2762,13 @@ class IndexStore:
         )
 
         # -- assertion health ------------------------------------------------
-        assertion_scope = ""
+        assertion_scope = "WHERE NULLIF(s.assertion_id, '') IS NOT NULL"
         assertion_params: list[Any] = []
         if run_id:
-            assertion_scope = "WHERE s.run_id = ?"
+            assertion_scope += " AND s.run_id = ?"
             assertion_params.append(run_id)
         elif effective_suite:
-            assertion_scope = "WHERE r.suite = ?"
+            assertion_scope += " AND r.suite = ?"
             assertion_params.append(effective_suite)
 
         row = self._conn.execute(

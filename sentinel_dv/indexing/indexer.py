@@ -10,7 +10,11 @@ from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from typing import Any, NamedTuple, TypedDict
 
-from sentinel_dv.adapters.assertion_reports import ASSERTION_GLOBS, AssertionReportParser
+from sentinel_dv.adapters.assertion_reports import (
+    ASSERTION_GLOBS,
+    AssertionReportParser,
+    canonical_assertion_name,
+)
 from sentinel_dv.adapters.cocotb import CocotbParser
 from sentinel_dv.adapters.coverage_reports import COVERAGE_GLOBS, CoverageReportParser
 from sentinel_dv.adapters.uvm_log import UVMLogParser
@@ -290,11 +294,18 @@ class ArtifactIndexer:
             return str(value.value)
         return str(value)
 
+    def _is_cocotb_bridge_log(self, path: Path) -> bool:
+        """simulator.log is the UVM bridge transcript for the cocotb results beside it."""
+        if path.name != "simulator.log":
+            return False
+        return any(self._is_cocotb_junit_xml(item) for item in path.parent.glob("*.xml"))
+
     def _index_uvm_log(self, store: IndexStore, log_path: Path, stats: IndexStats) -> None:
-        if not self._artifact_within_limit(log_path):
+        if not self._artifact_within_limit(log_path) or self._is_cocotb_bridge_log(log_path):
             return
         result = self.uvm_parser.parse_log(log_path)
-        if not result.get("test"):
+        tests = result.get("tests") or ([result["test"]] if result.get("test") else [])
+        if not tests:
             return
 
         rel = self._relative_path(log_path)
@@ -308,7 +319,9 @@ class ArtifactIndexer:
                 None if ctx.ci_system and ctx.ci_build_id else [(rel, self._file_hash(log_path))]
             ),
         )
-        status = "fail" if result.get("failures") else "pass"
+        status = (
+            "fail" if any(test.get("status") == "fail" for test in tests) else tests[0]["status"]
+        )
         created_at, chronology_source, chronology_uncertain = self._event_time(
             log_path,
             self._log_report_timestamp(log_path),
@@ -341,33 +354,37 @@ class ArtifactIndexer:
             )
             stats["runs"] += 1
 
-        test_name = result["test"]["name"]
-        seed = result["test"].get("seed")
-        test_id, test_id_full = generate_test_id(
-            run_id_full=run_id_full,
-            framework="uvm",
-            test_name=test_name,
-            seed=seed,
-        )
-        store.insert_test(
-            test_id=test_id,
-            test_id_full=test_id_full,
-            run_id=run_id,
-            framework="uvm",
-            name=test_name,
-            status=status,
-            created_at=created_at,
-            seed=result["test"].get("seed"),
-            duration_ms=result["test"].get("duration_ms"),
-            sim_vendor=result["test"].get("simulator"),
-        )
-        stats["tests"] += 1
+        for test in tests:
+            test_name = test["name"]
+            seed = test.get("seed")
+            test_status = test.get("status") or status
+            test_id, test_id_full = generate_test_id(
+                run_id_full=run_id_full,
+                framework="uvm",
+                test_name=test_name,
+                seed=seed,
+            )
+            store.insert_test(
+                test_id=test_id,
+                test_id_full=test_id_full,
+                run_id=run_id,
+                framework="uvm",
+                name=test_name,
+                status=test_status,
+                created_at=created_at,
+                seed=seed,
+                duration_ms=test.get("duration_ms"),
+                sim_vendor=test.get("simulator"),
+                sim_version=test.get("sim_version"),
+                dut_top=test.get("dut_top"),
+            )
+            stats["tests"] += 1
 
-        if topology := result.get("topology"):
-            store.insert_topology(test_id, topology)
+            if topology := result.get("topology"):
+                store.insert_topology(test_id, topology)
 
-        for failure in result.get("failures", []):
-            self._index_failure(store, failure, test_id, test_id_full, run_id, stats)
+            for failure in test.get("failures", result.get("failures", [])):
+                self._index_failure(store, failure, test_id, test_id_full, run_id, stats)
 
     def _index_cocotb_xml(self, store: IndexStore, xml_path: Path, stats: IndexStats) -> None:
         if not self._artifact_within_limit(xml_path):
@@ -451,6 +468,8 @@ class ArtifactIndexer:
                 duration_ms=test.get("duration_ms"),
                 seed=seed,
                 sim_vendor=test.get("simulator"),
+                sim_version=test.get("sim_version"),
+                dut_top=test.get("dut_top"),
             )
             stats["tests"] += 1
 
@@ -597,8 +616,11 @@ class ArtifactIndexer:
     ) -> None:
         name_to_id: dict[str, str] = {}
         for adef in parsed.get("assertions", []):
+            adef_name = canonical_assertion_name(str(adef.get("name") or ""))
+            if not adef_name:
+                continue
             assertion_id, assertion_id_full = generate_assertion_id(
-                adef["name"],
+                adef_name,
                 adef["scope"],
                 adef["file"],
                 adef["line"],
@@ -608,7 +630,7 @@ class ArtifactIndexer:
                 assertion_id=assertion_id,
                 assertion_id_full=assertion_id_full,
                 language=adef.get("language", "sva"),
-                name=adef["name"],
+                name=adef_name,
                 scope=adef["scope"],
                 file=adef["file"],
                 line=adef["line"],
@@ -617,11 +639,11 @@ class ArtifactIndexer:
                 intent_requirement=adef.get("intent_requirement"),
                 tags=adef.get("tags", []),
             )
-            name_to_id[adef["name"]] = assertion_id
+            name_to_id[adef_name] = assertion_id
             stats["assertions"] += 1
 
         for fail in parsed.get("failures", []):
-            fail_name = str(fail.get("name") or "").strip()
+            fail_name = canonical_assertion_name(str(fail.get("name") or ""))
             if not fail_name:
                 continue
             failure_assertion_id = name_to_id.get(fail_name)
@@ -664,10 +686,13 @@ class ArtifactIndexer:
             stats["assertion_failures"] += 1
 
     def _index_log_assertions(self, store: IndexStore, log_path: Path, stats: IndexStats) -> None:
-        if not self._artifact_within_limit(log_path):
+        if not self._artifact_within_limit(log_path) or self._is_cocotb_bridge_log(log_path):
             return
         result = self.uvm_parser.parse_log(log_path)
-        test_name = (result.get("test") or {}).get("name")
+        tests = result.get("tests") or []
+        if len(tests) != 1:
+            return
+        test_name = tests[0].get("name")
         if not test_name:
             return
         parsed = self.assertion_parser.parse_log_assertions(log_path, test_name)
@@ -799,7 +824,9 @@ class ArtifactIndexer:
         for entry in sva_list:
             if not isinstance(entry, dict):
                 continue
-            assertion_name = str(entry.get("name") or entry.get("assertion") or "").strip()
+            assertion_name = canonical_assertion_name(
+                str(entry.get("name") or entry.get("assertion") or "")
+            )
             if not assertion_name:
                 continue
             status = _normalize_sva_status(entry.get("status", "unknown"))
@@ -807,10 +834,10 @@ class ArtifactIndexer:
             failures = int(entry.get("failures", 0))
             is_vacuous = bool(entry.get("vacuous", status == "vacuous"))
 
-            # Look up assertion_id from the assertions table
+            # Look up assertion_id from the assertions table. The status file
+            # can use APB_SVA_P12 while the log stored APB_SVA P12.
             assertion_id = None
-            if assertion_name and test_id:
-                assert store._conn is not None
+            if assertion_name and store._conn is not None:
                 row = store._conn.execute(
                     "SELECT assertion_id FROM assertions WHERE name = ? LIMIT 1",
                     [assertion_name],

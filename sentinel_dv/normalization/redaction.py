@@ -46,9 +46,11 @@ class Redactor:
     IPV4_PATTERN = r"\b(?:\d{1,3}\.){3}\d{1,3}\b"
 
     # Absolute path pattern (Unix and Windows)
+    # Stop at quotes, commas, and parentheses so a path inside `"..." ,` keeps
+    # the closing punctuation instead of swallowing it into <PATH>.
     UNIX_PATH_PATTERN = (
-        r"(?:~/[^\s]*|/(?:home|root|Users|usr|opt|var|tmp|etc|mnt|nfs|data|workspace)"
-        r"(?:/[^\s]*)?(?=\s|$))"
+        r"(?:~(?=/)|/(?:home|root|Users|usr|opt|var|tmp|etc|mnt|nfs|data|workspace))"
+        r"(?:/[-A-Za-z0-9._+@%]*)*"
     )
     WINDOWS_PATH_PATTERN = r"[A-Z]:\\[^\s]*"
 

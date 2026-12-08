@@ -241,10 +241,6 @@ class UVMLogParser:
         # Parse messages
         messages = list(self._extract_messages(content))
 
-        # Extract test information
-        test_name = self._extract_test_name(content)
-        test_status = self._determine_test_status(content, messages)
-
         # Extract failures (UVM_ERROR and UVM_FATAL)
         failures = self._extract_failures(messages, log_path)
 
@@ -254,35 +250,22 @@ class UVMLogParser:
         # Extract seed and simulator
         seed = self._extract_seed(content, log_path)
         simulator = self._extract_simulator(content)
-
-        # Extract duration from VCS report line: "CPU Time: NNN.NNN seconds"
+        sim_version = self._extract_sim_version(content)
         duration_ms = self._extract_duration_ms(content)
-
-        # Build test case dict (if we found a test name)
-        # IDs and run ref will be added during indexing
-        test = None
-        if test_name:
-            test = {
-                "name": test_name,
-                "status": test_status,
-                "framework": "uvm",
-                "duration_ms": duration_ms,
-                "seed": seed,
-                "simulator": simulator,
-                "dut": None,
-                "evidence": [
-                    {
-                        "kind": "log",
-                        "path": log_path.name,  # Relative path
-                        "span": None,
-                        "extract": None,
-                        "hash": None,
-                    }
-                ],
-            }
+        tests = self._build_tests(
+            content,
+            messages,
+            failures,
+            log_path,
+            seed=seed,
+            simulator=simulator,
+            sim_version=sim_version,
+            duration_ms=duration_ms,
+        )
 
         return {
-            "test": test,
+            "test": tests[0] if tests else None,
+            "tests": tests,
             "failures": failures,
             "topology": topology,
         }
@@ -452,6 +435,239 @@ class UVMLogParser:
         """Extract UVM phase from message."""
         match = self.PHASE_PATTERN.search(message)
         return match.group(1) if match else None
+
+    _COCOTB_SUMMARY_ROW = re.compile(
+        r"^\*\*\s+(?P<name>[A-Za-z_][\w.]*)\s+(?P<status>PASS|FAIL|SKIP|XFAIL)\b",
+        re.MULTILINE,
+    )
+    _COCOTB_RUNNING = re.compile(
+        r"\brunning\s+(?P<name>[A-Za-z_][\w.]*)\s+\((?P<index>\d+)/(?P<total>\d+)\)",
+        re.IGNORECASE,
+    )
+    _UVM_TEST_START = re.compile(
+        r"(?:\+UVM_TESTNAME=|\+test_name=)(?P<plus>\w+)"
+        r"|(?:=== Running|Running test|RNTST\]\s+Running test)\s+[\"']?(?P<running>\w+)",
+        re.IGNORECASE,
+    )
+    _SECTION_RESULT = re.compile(r"(?m)^(?P<status>PASS|FAIL):\s+\w+")
+
+    def _build_tests(
+        self,
+        content: str,
+        messages: list[UVMMessage],
+        failures: list[dict],
+        log_path: Path,
+        *,
+        seed: str | None,
+        simulator: str | None,
+        sim_version: str | None,
+        duration_ms: int | None,
+    ) -> list[dict]:
+        """One log can run several tests. A single name keeps the whole-log result."""
+        summary = [
+            (match.group("name"), match.group("status").lower())
+            for match in self._COCOTB_SUMMARY_ROW.finditer(content)
+            if match.group("name") not in {"TEST", "TESTS"}
+        ]
+        running = list(self._COCOTB_RUNNING.finditer(content))
+        if len(summary) >= 2 or (running and int(running[0].group("total")) >= 2):
+            return self._tests_from_cocotb_log(
+                content,
+                messages,
+                failures,
+                log_path,
+                summary,
+                running,
+                seed=seed,
+                simulator=simulator,
+                sim_version=sim_version,
+            )
+
+        starts = self._uvm_test_starts(content)
+        if len(starts) <= 1:
+            test_name = starts[0][1] if starts else self._extract_test_name(content)
+            if not test_name:
+                return []
+            return [
+                self._test_record(
+                    test_name,
+                    self._determine_test_status(content, messages),
+                    failures,
+                    log_path,
+                    seed=seed,
+                    simulator=simulator,
+                    sim_version=sim_version,
+                    duration_ms=duration_ms,
+                )
+            ]
+
+        tests = []
+        lines = content.splitlines()
+        for index, (line_no, name) in enumerate(starts):
+            end_line = starts[index + 1][0] if index + 1 < len(starts) else len(lines) + 1
+            section = "\n".join(lines[line_no - 1 : end_line - 1])
+            section_messages = [msg for msg in messages if line_no <= msg.line_number < end_line]
+            section_failures = [
+                failure
+                for failure in failures
+                if self._failure_line(failure) is not None
+                and line_no <= self._failure_line(failure) < end_line
+            ]
+            tests.append(
+                self._test_record(
+                    name,
+                    self._section_status(section, section_messages),
+                    section_failures,
+                    log_path,
+                    seed=self._extract_seed(section, log_path) or seed,
+                    simulator=simulator,
+                    sim_version=sim_version,
+                    duration_ms=self._extract_duration_ms(section),
+                )
+            )
+        return tests
+
+    def _tests_from_cocotb_log(
+        self,
+        content: str,
+        messages: list[UVMMessage],
+        failures: list[dict],
+        log_path: Path,
+        summary: list[tuple[str, str]],
+        running: list[re.Match[str]],
+        *,
+        seed: str | None,
+        simulator: str | None,
+        sim_version: str | None,
+    ) -> list[dict]:
+        status_by_name = dict(summary)
+        if not running:
+            return [
+                self._test_record(
+                    name,
+                    {"pass": "pass", "fail": "fail", "skip": "skipped", "xfail": "fail"}.get(
+                        status, "pass"
+                    ),
+                    [],
+                    log_path,
+                    seed=seed,
+                    simulator=simulator,
+                    sim_version=sim_version,
+                    duration_ms=None,
+                )
+                for name, status in summary
+            ]
+        lines = content.splitlines()
+        spans = []
+        for match in running:
+            line_no = content.count("\n", 0, match.start()) + 1
+            spans.append((line_no, match.group("name")))
+        tests = []
+        for index, (line_no, name) in enumerate(spans):
+            end_line = spans[index + 1][0] if index + 1 < len(spans) else len(lines) + 1
+            section_failures = [
+                failure
+                for failure in failures
+                if self._failure_line(failure) is not None
+                and line_no <= self._failure_line(failure) < end_line
+            ]
+            status = status_by_name.get(name)
+            if status is None:
+                section = "\n".join(lines[line_no - 1 : end_line - 1])
+                section_messages = [
+                    msg for msg in messages if line_no <= msg.line_number < end_line
+                ]
+                mapped = self._section_status(section, section_messages)
+            else:
+                mapped = {"pass": "pass", "fail": "fail", "skip": "skipped", "xfail": "fail"}.get(
+                    status, "pass"
+                )
+            tests.append(
+                self._test_record(
+                    name,
+                    mapped,
+                    section_failures,
+                    log_path,
+                    seed=seed,
+                    simulator=simulator,
+                    sim_version=sim_version,
+                    duration_ms=None,
+                )
+            )
+        return tests
+
+    def _uvm_test_starts(self, content: str) -> list[tuple[int, str]]:
+        starts: list[tuple[int, str]] = []
+        for match in self._UVM_TEST_START.finditer(content):
+            name = match.group("plus") or match.group("running")
+            if not name or name.upper() in self._TEST_NAME_STOPWORDS:
+                continue
+            line_no = content.count("\n", 0, match.start()) + 1
+            if starts and starts[-1][1] == name:
+                continue
+            starts.append((line_no, name))
+        return starts
+
+    @staticmethod
+    def _failure_line(failure: dict) -> int | None:
+        evidence = failure.get("evidence") or []
+        if not evidence:
+            return None
+        span = evidence[0].get("span") or {}
+        line = span.get("start_line")
+        return int(line) if line is not None else None
+
+    def _section_status(self, section: str, messages: list[UVMMessage]) -> str:
+        marker = self._SECTION_RESULT.search(section)
+        if marker:
+            return "fail" if marker.group("status").upper() == "FAIL" else "pass"
+        if any(msg.severity in {"UVM_FATAL", "UVM_ERROR"} for msg in messages):
+            return "fail"
+        if self.TEST_FAILED_PATTERN.search(section):
+            return "fail"
+        if self.TEST_PASSED_PATTERN.search(section):
+            return "pass"
+        return "pass"
+
+    def _test_record(
+        self,
+        name: str,
+        status: str,
+        failures: list[dict],
+        log_path: Path,
+        *,
+        seed: str | None,
+        simulator: str | None,
+        sim_version: str | None,
+        duration_ms: int | None,
+    ) -> dict:
+        return {
+            "name": name,
+            "status": status,
+            "framework": "uvm",
+            "duration_ms": duration_ms,
+            "seed": seed,
+            "simulator": simulator,
+            "sim_version": sim_version,
+            "failures": failures,
+            "dut": None,
+            "evidence": [
+                {
+                    "kind": "log",
+                    "path": log_path.name,
+                    "span": None,
+                    "extract": None,
+                    "hash": None,
+                }
+            ],
+        }
+
+    def _extract_sim_version(self, content: str) -> str | None:
+        header = "\n".join(content.split("\n")[:100])
+        match = re.search(r"Simulator:\s*\S+\s+(\S+)", header, re.IGNORECASE)
+        if match and match.group(1).lower() not in {"version", "simulator"}:
+            return match.group(1)
+        return None
 
     def _extract_test_name(self, content: str) -> str | None:
         """Extract test name from log content, preferring the most specific patterns."""

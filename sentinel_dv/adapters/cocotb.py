@@ -55,31 +55,94 @@ def _detect_sim_vendor(classname: str, name: str, xml_classname: str = "") -> st
     return None
 
 
-def _vendor_from_results(xml_path: Path) -> str | None:
-    """Read the simulator from a sibling run.json or from the results path.
+def _run_records(xml_path: Path) -> list[Path]:
+    """KVIPS writes ``run.json`` or ``<test>.seed<N>.run.json`` beside the results."""
+    directory = xml_path.parent
+    records = []
+    direct = directory / "run.json"
+    if direct.is_file():
+        records.append(direct)
+    records.extend(path for path in sorted(directory.glob("*.run.json")) if path not in records)
+    return records
+
+
+def _read_json(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _dut_top_near_results(directory: Path) -> str | None:
+    """Verilator's generated makefile names the HDL toplevel as its default target."""
+    for makefile in sorted(directory.glob("V*.mk")):
+        try:
+            head = makefile.read_text(encoding="utf-8", errors="replace").splitlines()[:20]
+        except OSError:
+            continue
+        for line in head:
+            match = re.match(r"default:\s+([A-Za-z_][\w]*)\s*$", line)
+            if match and match.group(1) not in {"all", "default"}:
+                return match.group(1)
+    for log_name in ("simulator.log", "run.log"):
+        log_path = directory / log_name
+        if not log_path.is_file():
+            continue
+        try:
+            head = log_path.read_text(encoding="utf-8", errors="replace")[:4000]
+        except OSError:
+            continue
+        match = re.search(
+            r"(?:--top-module|COCOTB_TOPLEVEL|TOPLEVEL)\s*[= ]\s*([A-Za-z_][\w]*)",
+            head,
+        )
+        if match:
+            return match.group(1)
+    return None
+
+
+def _sim_context_from_results(xml_path: Path) -> tuple[str | None, str | None, str | None]:
+    """Return vendor, version, and HDL toplevel for a cocotb results file.
 
     ``cocotb_verilator`` does not match ``\\bverilator\\b`` because the underscore
     is a word character, and results.xml class names usually omit the vendor.
     """
+    vendor: str | None = None
+    version: str | None = None
     parts = [str(xml_path)]
-    record = xml_path.with_name("run.json")
-    if record.is_file():
-        try:
-            data = json.loads(record.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            data = {}
-        simulator = data.get("simulator") if isinstance(data, dict) else None
+    for record in _run_records(xml_path):
+        data = _read_json(record)
+        simulator = data.get("simulator")
+        sim_name = ""
         if isinstance(simulator, dict):
-            parts.append(str(simulator.get("name") or ""))
+            sim_name = str(simulator.get("name") or "")
+            if not version:
+                version = str(simulator.get("version") or "") or None
         elif isinstance(simulator, str):
-            parts.append(simulator)
+            sim_name = simulator
+        parts.append(sim_name)
+        if vendor is None:
+            vendor = _detect_sim_vendor(sim_name, "")
+        if data.get("dut_top") or data.get("hdl_toplevel") or data.get("toplevel"):
+            parts.append(
+                str(data.get("dut_top") or data.get("hdl_toplevel") or data.get("toplevel"))
+            )
     blob = " ".join(parts)
-    found = _detect_sim_vendor(blob, "")
-    if found:
-        return found
-    if "verilator" in blob.lower():
-        return "verilator"
-    return None
+    if vendor is None:
+        vendor = _detect_sim_vendor(blob, "")
+    if vendor is None and "verilator" in blob.lower():
+        vendor = "verilator"
+    dut_top = None
+    for record in _run_records(xml_path):
+        data = _read_json(record)
+        dut_top = data.get("dut_top") or data.get("hdl_toplevel") or data.get("toplevel")
+        if dut_top:
+            dut_top = str(dut_top)
+            break
+    if not dut_top:
+        dut_top = _dut_top_near_results(xml_path.parent)
+    return vendor, version, dut_top
 
 
 def _extract_seed_from_name(test_name: str) -> int | None:
@@ -213,7 +276,7 @@ class CocotbParser:
         tests = []
         failures = []
         report_stamps: list[str] = []
-        context_vendor = _vendor_from_results(xml_path)
+        context_vendor, context_version, context_top = _sim_context_from_results(xml_path)
         if root.get("timestamp"):
             report_stamps.append(root.get("timestamp", ""))
         for suite in root.findall(".//testsuite"):
@@ -341,6 +404,8 @@ class CocotbParser:
                 "duration_ms": int(time_sec * 1000),  # Convert to ms
                 "seed": seed_val,
                 "simulator": sim_attr,
+                "sim_version": context_version,
+                "dut_top": context_top,
                 "dut": None,
                 "evidence": evidence,
             }

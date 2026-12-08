@@ -55,6 +55,24 @@ _KVIPS_RULE_FAIL = re.compile(
 )
 
 
+_CANONICAL_SVA_NAME = re.compile(
+    r"^(?P<family>AXI4L_SVA|AXIS_SVA|AXI4_SVA|APB_SVA|AHB_SVA)[_\s]+(?P<rule>[A-Z]\d+)$"
+)
+
+
+def canonical_assertion_name(name: str) -> str:
+    """Return one spelling for a KVIPS rule.
+
+    Logs print ``APB_SVA P12``. SVA status files often store ``APB_SVA_P12``.
+    Those are the same assertion.
+    """
+    text = name.strip()
+    match = _CANONICAL_SVA_NAME.match(text)
+    if not match:
+        return text
+    return f"{match.group('family')} {match.group('rule')}"
+
+
 def _time_to_ns(value: int, unit: str | None) -> int:
     if not unit:
         return value
@@ -129,7 +147,7 @@ class AssertionReportParser:
             for item in failures
         }
         for match in _KVIPS_EXPECTED_FAIL.finditer(content):
-            name = f"{match.group('family')} {match.group('rule')}"
+            name = canonical_assertion_name(f"{match.group('family')} {match.group('rule')}")
             message = self.redactor.redact(truncate_text(match.group(0).strip(), 500))
             time_ns = _time_to_ns(int(match.group("time") or 0), "ps")
             key = (name, time_ns, message)
@@ -140,7 +158,7 @@ class AssertionReportParser:
         for match in _KVIPS_RULE_FAIL.finditer(content):
             if "KVIPS_EXPECTED_FAIL" in match.group(0):
                 continue
-            name = f"{match.group('family')} {match.group('rule')}"
+            name = canonical_assertion_name(f"{match.group('family')} {match.group('rule')}")
             message = self.redactor.redact(truncate_text(match.group(0).strip(), 500))
             key = (name, None, message)
             if key in seen or any(item[0] == name and item[1] is not None for item in seen):
@@ -244,7 +262,9 @@ class AssertionReportParser:
         }
 
     def _normalize_definition(self, entry: dict[str, Any]) -> dict[str, Any]:
-        name = str(entry.get("name") or "").strip() or "unnamed_assertion"
+        name = canonical_assertion_name(str(entry.get("name") or "").strip()) or (
+            "unnamed_assertion"
+        )
         scope = normalize_scope(str(entry.get("scope", "top")))
         file = normalize_assertion_file(str(entry.get("file", "unknown.sv")))
         line = int(entry.get("line", 1))

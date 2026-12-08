@@ -215,6 +215,154 @@ def test_diff_matches_leftover_tests_by_name_when_seeds_differ(tmp_path: Path) -
         store.close()
 
 
+def test_path_redaction_keeps_the_closing_quote_and_comma() -> None:
+    from sentinel_dv.normalization.redaction import Redactor
+
+    redacted = Redactor(redact_paths=True).redact('saw "/Users/a/scoreboard.svh", then stopped')
+    assert "/Users/a/scoreboard.svh" not in redacted
+    assert '"<PATH>",' in redacted
+
+
+def test_cocotb_record_fills_vendor_version_and_top(tmp_path: Path) -> None:
+    build = tmp_path / "artifacts" / "apb_cocotb" / "2"
+    build.mkdir(parents=True)
+    xml = build / "results.xml"
+    xml.write_text(
+        """<?xml version="1.0" ?>
+        <testsuites>
+          <testsuite name="apb" tests="1">
+            <testcase classname="test_apb" name="test_write" time="0.019"/>
+          </testsuite>
+        </testsuites>
+        """,
+        encoding="utf-8",
+    )
+    (build / "alpha.seed1.run.json").write_text(
+        json.dumps({"simulator": {"name": "Verilator", "version": "5.048"}}),
+        encoding="utf-8",
+    )
+    (build / "Vtop.mk").write_text("default: tb_top\n", encoding="utf-8")
+    test = CocotbParser().parse_junit_xml(xml)["tests"][0]
+    assert test["simulator"] == "verilator"
+    assert test["sim_version"] == "5.048"
+    assert test["dut_top"] == "tb_top"
+
+
+def test_one_log_with_three_tests_is_three_tests(tmp_path: Path) -> None:
+    log = tmp_path / "regress.log"
+    log.write_text(
+        "=== Running alpha ===\n"
+        "PASS: alpha\n"
+        "=== Running beta ===\n"
+        "FAIL: beta\n"
+        "=== Running gamma ===\n"
+        "PASS: gamma\n",
+        encoding="utf-8",
+    )
+    parsed = UVMLogParser().parse_log(log)
+    assert [(test["name"], test["status"]) for test in parsed["tests"]] == [
+        ("alpha", "pass"),
+        ("beta", "fail"),
+        ("gamma", "pass"),
+    ]
+
+
+def test_cocotb_summary_is_not_the_bridge_test(tmp_path: Path) -> None:
+    log = tmp_path / "simulator.log"
+    log.write_text(
+        "UVM_INFO @ 0: reporter [RNTST] Running test apb_cocotb_bridge_test\n"
+        "INFO running test_apb.one (1/3)\n"
+        "INFO running test_apb.two (2/3)\n"
+        "INFO running test_apb.three (3/3)\n"
+        "** test_apb.one   PASS\n"
+        "** test_apb.two   FAIL\n"
+        "** test_apb.three PASS\n",
+        encoding="utf-8",
+    )
+    names = [test["name"] for test in UVMLogParser().parse_log(log)["tests"]]
+    assert names == ["test_apb.one", "test_apb.two", "test_apb.three"]
+
+
+def test_simulator_log_is_not_an_extra_cocotb_test(tmp_path: Path) -> None:
+    from sentinel_dv.indexing.indexer import ArtifactIndexer
+
+    build = tmp_path / "build"
+    build.mkdir()
+    (build / "results.xml").write_text(
+        """<?xml version="1.0" ?>
+        <testsuites>
+          <testsuite name="apb" tests="2" failures="1">
+            <testcase classname="test_apb" name="one" time="0.01"/>
+            <testcase classname="test_apb" name="two" time="0.01">
+              <failure message="mismatch"/>
+            </testcase>
+          </testsuite>
+        </testsuites>
+        """,
+        encoding="utf-8",
+    )
+    (build / "simulator.log").write_text(
+        "UVM_INFO @ 0: reporter [RNTST] Running test apb_cocotb_bridge_test\n"
+        "UVM_ERROR @ 10: uvm_test_top.sb [SB] data mismatch became 0x1\n"
+        "UVM_ERROR @ 20: uvm_test_top.mon [MON] protocol mismatch\n",
+        encoding="utf-8",
+    )
+    db = tmp_path / "idx.db"
+    indexer = ArtifactIndexer([str(tmp_path)], db)
+    store = IndexStore(db)
+    store.connect()
+    try:
+        stats = _stats()
+        indexer._index_cocotb_xml(store, build / "results.xml", stats)
+        indexer._index_uvm_log(store, build / "simulator.log", stats)
+        indexed, _total = store.query_tests(page=1, page_size=10)
+        assert {test["name"] for test in indexed} == {"test_apb.one", "test_apb.two"}
+    finally:
+        store.close()
+
+
+def test_sva_status_links_underscore_names(tmp_path: Path) -> None:
+    from sentinel_dv.indexing.indexer import ArtifactIndexer
+
+    log = tmp_path / "apb.log"
+    log.write_text(
+        "UVM_INFO @ 0: reporter [RNTST] Running test apb_neg_p12\n"
+        "KVIPS_EXPECTED_FAIL APB_SVA P12 @1000: max wait\n"
+        "KVIPS_EXPECTED_FAIL APB_SVA P3 @2000: setup\n",
+        encoding="utf-8",
+    )
+    status = tmp_path / "apb_sva.json"
+    status.write_text(
+        json.dumps(
+            {
+                "test_name": "apb_neg_p12",
+                "sva_status": [
+                    {"name": "APB_SVA_P12", "status": "failing", "attempts": 1, "failures": 1},
+                    {"name": "APB_SVA_P3", "status": "passing", "attempts": 1, "failures": 0},
+                    {"name": "NOT_A_RULE", "status": "unknown", "attempts": 0, "failures": 0},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    db = tmp_path / "idx.db"
+    indexer = ArtifactIndexer([str(tmp_path)], db)
+    store = IndexStore(db)
+    store.connect()
+    try:
+        stats = _stats()
+        indexer._index_uvm_log(store, log, stats)
+        indexer._index_log_assertions(store, log, stats)
+        indexer._index_sva_status_artifact(store, status, stats)
+        rows = store.query_sva_run_status(limit=10)
+        linked = {row["assertion_name"] for row in rows if row["assertion_name"]}
+        assert linked == {"APB_SVA P12", "APB_SVA P3"}
+        health = store.regression_health_data()
+        assert health["total_assertions"] == 2
+    finally:
+        store.close()
+
+
 def test_health_response_has_no_emoji(tmp_path: Path) -> None:
     set_config(
         SentinelDVConfig(
